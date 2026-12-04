@@ -28,7 +28,7 @@ DiskRescue is an early-stage Windows disk diagnostics and data-rescue project.
 
 The application now:
 - Enumerates physical disks through Windows Storage (Get-Disk), with Win32_DiskDrive as a fallback. Disk listing does not depend on SMART support.
-- Starts an automatic scan when the application opens. The Scan Disks button remains available for a manual re-scan.
+- Starts an automatic scan when the application opens. A Qt native event filter listens for Windows `WM_DEVICECHANGE` notifications (`DBT_DEVICEARRIVAL`, `DBT_DEVICEREMOVECOMPLETE`, and `DBT_DEVNODES_CHANGED`) so plugging in a disk, safely ejecting it through Windows, or physically removing it automatically refreshes the disk inventory. Bursts of PnP notifications are debounced; refreshes wait until active disk-read or eject workers finish. The Scan Disks button remains available for a manual re-scan.
 - Loads the selected disk when its row is clicked.
 - Reads SMART data through smartmontools when the device/USB bridge supports passthrough. A SMART failure does not hide the physical disk or prevent partition inspection.
 - Reads Windows partition and volume metadata, including partitions without drive letters.
