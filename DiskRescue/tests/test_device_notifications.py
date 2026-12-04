@@ -1,6 +1,9 @@
 import ctypes
 import unittest
+from unittest.mock import patch
 
+from diskrescue.smartctl import Device, windows_disk_identity
+from diskrescue.workbench import DeviceInventoryWorker
 from diskrescue.device_notifications import (
     WindowsDeviceChangeEventFilter,
     _WindowsMSG,
@@ -13,6 +16,40 @@ from diskrescue.device_notifications import (
 
 
 class DeviceNotificationTests(unittest.TestCase):
+    def test_inventory_worker_probes_only_new_disks(self):
+        existing = {
+            "Number": 0, "FriendlyName": "Internal SSD",
+            "SerialNumber": "SYS-001", "UniqueId": "INTERNAL-UID",
+            "Size": 1000,
+        }
+        added = {
+            "Number": 2, "FriendlyName": "USB SSD",
+            "SerialNumber": "USB-002", "UniqueId": "USB-002-UID",
+            "Size": 2000, "DeviceID": r"\\.\PhysicalDrive2",
+        }
+        discovered = Device(
+            name=r"\\.\PhysicalDrive2",
+            model="USB SSD",
+            serial="USB-002",
+            capacity_bytes=2000,
+            windows_disk_number=2,
+            unique_id="USB-002-UID",
+            inventory_key=windows_disk_identity(added),
+        )
+        received = []
+        worker = DeviceInventoryWorker({windows_disk_identity(existing)})
+        worker.inventory_ready.connect(
+            lambda rows, devices: received.append((rows, devices))
+        )
+        with patch("diskrescue.workbench.list_windows_disks", return_value=[existing, added]), \
+             patch("diskrescue.workbench.discover_device_from_windows_disk", return_value=discovered) as discover:
+            worker.run()
+
+        discover.assert_called_once_with(added)
+        self.assertEqual(len(received), 1)
+        self.assertEqual(len(received[0][1]), 1)
+        self.assertEqual(received[0][1][0].windows_disk_number, 2)
+
     def test_device_arrival_triggers_inventory_refresh(self):
         self.assertTrue(is_relevant_device_change(
             WM_DEVICECHANGE, DBT_DEVICEARRIVAL
