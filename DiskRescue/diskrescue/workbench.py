@@ -254,22 +254,10 @@ class MainWindow(QMainWindow):
     def _run_pending_device_change_scan(self):
         if self._closing or not self._device_change_pending:
             return
-        discovery_busy = (
-            self._discovery_thread is not None
-            and self._discovery_thread.isRunning()
-        )
-        inventory_busy = (
-            self._device_inventory_thread is not None
-            and self._device_inventory_thread.isRunning()
-        )
-        eject_busy = (
-            self._eject_worker is not None
-            and self._eject_worker.isRunning()
-        )
-        read_busy = any(
-            worker is not None and worker.isRunning()
-            for worker in self._read_workers.values()
-        )
+        discovery_busy = self._discovery_thread is not None
+        inventory_busy = self._device_inventory_thread is not None
+        eject_busy = self._eject_worker is not None
+        read_busy = bool(self._read_workers)
         if discovery_busy or inventory_busy or eject_busy or read_busy:
             # Reconcile only after active operations finish; never overlap
             # device enumeration with a disk read or safe-eject request.
@@ -286,15 +274,15 @@ class MainWindow(QMainWindow):
         """Reconcile arrivals/removals without clearing existing device data."""
         if self._closing:
             return
-        if self._device_inventory_thread is not None and self._device_inventory_thread.isRunning():
+        if self._device_inventory_thread is not None:
             return
-        if self._discovery_thread is not None and self._discovery_thread.isRunning():
+        if self._discovery_thread is not None:
             self._device_change_pending = True
             return
-        if any(worker is not None and worker.isRunning() for worker in self._read_workers.values()):
+        if self._read_workers:
             self._device_change_pending = True
             return
-        if self._eject_worker is not None and self._eject_worker.isRunning():
+        if self._eject_worker is not None:
             self._device_change_pending = True
             return
 
@@ -1054,15 +1042,12 @@ class MainWindow(QMainWindow):
     def scan(self):
         # This is the explicit full scan action. It is intentionally separate
         # from hot-plug reconciliation and may rebuild the complete inventory.
-        if self._device_inventory_thread is not None and self._device_inventory_thread.isRunning():
+        if self._device_inventory_thread is not None:
             self.statusBar().showMessage("正在更新设备清单，请稍后再执行完整扫描。")
             return
         if self._discovery_thread is not None and self._discovery_thread.isRunning():
             return
-        running = [
-            index for index, worker in self._read_workers.items()
-            if worker is not None and worker.isRunning()
-        ]
+        running = list(self._read_workers)
         if running:
             self.statusBar().showMessage(
                 "仍有磁盘正在读取；请等待当前读取结束后再重新扫描磁盘清单。"
