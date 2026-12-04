@@ -36,7 +36,7 @@ The application now:
 - Parses GPT, MBR (including extended/logical partition chains), and Apple Partition Map (APM) partition layouts.
 - Identifies BSD disklabel and Solaris VTOC signatures, but does not yet parse their partition geometry.
 - Detects common file-system/container signatures: NTFS, FAT12/16/32, exFAT, ReFS signature candidate, BitLocker, ext2/3/4, XFS, Btrfs, APFS, HFS+, HFSX, Apple CoreStorage, LUKS, Linux Swap, LVM PV, UDF, and ISO 9660.
-- When Windows already lists physical disks, unmatched smartctl aliases (for example `/dev/sdc`) are not displayed as additional physical disks.
+- Windows Storage is the authoritative physical-disk inventory. SMART results only enrich Windows-confirmed disks; a successful empty Windows inventory stays empty, so stale smartctl aliases (for example `/dev/sdc`) cannot make safely removed devices reappear. SMART-only fallback is retained only when Windows disk enumeration itself fails.
 - HFS+ / HFSX volumes are inspected read-only: volume header, allocation bitmap, Catalog B-tree, folder/file names, CNIDs, paths, and data-fork logical sizes are reported when the required metadata extents are readable.
 - HFS+ / HFSX catalog inspection does not read file contents, restore files, replay a journal, decrypt volumes, or repair metadata. Extended extents are resolved through the Extents Overflow B-tree where available.
 - APFS detection currently remains signature-level only; APFS container/volume parsing is a later milestone.

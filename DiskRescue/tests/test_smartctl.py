@@ -115,5 +115,45 @@ class SmartctlImportAndSummaryTests(unittest.TestCase):
         self.assertFalse(allowed)
         self.assertIn("系统", reason)
 
+
+    def test_successful_empty_windows_inventory_does_not_resurrect_stale_smart_alias(self):
+        scan_payload = {
+            "devices": [
+                {"name": "/dev/sdb", "type": "scsi", "protocol": "SCSI"},
+            ]
+        }
+        completed = subprocess.CompletedProcess(
+            args=["smartctl"], returncode=0, stdout="", stderr=""
+        )
+        with patch("diskrescue.smartctl.list_windows_disks", return_value=[]):
+            with patch("diskrescue.smartctl.smartctl_path", return_value="smartctl.exe"):
+                with patch("diskrescue.smartctl._run_json", return_value=(scan_payload, completed)) as run_json:
+                    from diskrescue.smartctl import discover_devices
+                    devices = discover_devices()
+        self.assertEqual(devices, [])
+        # No SMART scan is needed when Windows successfully reports no physical disks.
+        run_json.assert_not_called()
+
+    def test_smartctl_fallback_remains_available_when_windows_enumeration_fails(self):
+        scan_payload = {
+            "devices": [
+                {"name": "/dev/sdb", "type": "scsi", "protocol": "SCSI"},
+            ]
+        }
+        completed = subprocess.CompletedProcess(
+            args=["smartctl"], returncode=0, stdout="", stderr=""
+        )
+        with patch("diskrescue.smartctl.list_windows_disks", side_effect=RuntimeError("Get-Disk unavailable")):
+            with patch("diskrescue.smartctl.smartctl_path", return_value="smartctl.exe"):
+                with patch("diskrescue.smartctl._run_json", return_value=(scan_payload, completed)):
+                    with patch("diskrescue.smartctl.read_smart", return_value={
+                        "model_name": "Fallback USB", "serial_number": "S1",
+                        "user_capacity": {"bytes": 1024},
+                    }):
+                        from diskrescue.smartctl import discover_devices
+                        devices = discover_devices()
+        self.assertEqual(len(devices), 1)
+        self.assertEqual(devices[0].name, "/dev/sdb")
+
 if __name__ == "__main__":
     unittest.main()

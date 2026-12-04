@@ -104,13 +104,19 @@ def _smart_physicaldrive_number(name: str) -> int | None:
 
 
 def discover_devices() -> list[Device]:
-    """List all Windows physical disks; attach SMART data only when a safe match exists."""
+    """List Windows physical disks; use SMART only to enrich a Windows-confirmed disk."""
     windows_disks = []
     windows_error = ""
     try:
         windows_disks = list_windows_disks()
     except Exception as exc:
         windows_error = str(exc)
+
+    # Windows Storage is the authoritative physical-disk inventory on this app.
+    # A successful empty result means there are no attached disks. Do not resurrect
+    # a removed device from a stale smartctl alias such as /dev/sdX.
+    if not windows_disks and not windows_error:
+        return []
 
     smart_devices: list[Device] = []
     exe = smartctl_path()
@@ -149,15 +155,15 @@ def discover_devices() -> list[Device]:
         smart_scan_error = "找不到 smartctl.exe；仅显示 Windows 能枚举的物理磁盘，SMART 数据不可用。"
 
     if not windows_disks:
+        # The only remaining case is a Windows Storage enumeration failure.
+        # Keep the smartctl-only fallback for degraded/WinPE environments where
+        # Get-Disk is unavailable, but never use it after a successful empty scan.
         if smart_devices:
             return smart_devices
-        if windows_error:
-            if smart_scan_error:
-                raise SmartctlError(f"Windows 磁盘枚举失败：{windows_error}\nSMART 扫描失败：{smart_scan_error}")
-            raise SmartctlError(f"Windows 磁盘枚举失败：{windows_error}")
-        # Windows enumeration succeeded and returned an empty list: report no disks,
-        # even when smartmontools is not installed (SMART is optional now).
-        return []
+        detail = f"Windows 磁盘枚举失败：{windows_error}"
+        if smart_scan_error:
+            detail += f"\nSMART 扫描失败：{smart_scan_error}"
+        raise SmartctlError(detail)
 
     devices: list[Device] = []
     used_smart_indices: set[int] = set()
