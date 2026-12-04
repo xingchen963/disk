@@ -3,10 +3,64 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from diskrescue.smartctl import Device, can_safely_eject_device, read_smart, summarize
+from diskrescue.smartctl import (
+    Device,
+    can_safely_eject_device,
+    device_identity_key,
+    discover_device_from_windows_disk,
+    read_smart,
+    summarize,
+    windows_disk_identity,
+)
 
 
 class SmartctlImportAndSummaryTests(unittest.TestCase):
+    def test_windows_disk_identity_survives_disk_number_changes(self):
+        first = {
+            "Number": 2,
+            "FriendlyName": "USB SSD",
+            "SerialNumber": "SERIAL-123",
+            "UniqueId": "USB\\\\DISK&VEN_TEST&PROD_DRIVE\\\\123",
+            "Size": 1_000_000,
+        }
+        later = dict(first, Number=5)
+        self.assertEqual(windows_disk_identity(first), windows_disk_identity(later))
+
+    def test_windows_disk_zero_is_a_valid_identity(self):
+        key = windows_disk_identity({
+            "Number": 0,
+            "FriendlyName": "System SSD",
+            "Size": 1_000_000,
+        })
+        self.assertTrue(key.startswith("fallback:0:"))
+
+    def test_targeted_discovery_reads_only_the_new_physical_drive(self):
+        row = {
+            "Number": 3,
+            "DeviceID": r"\\\\.\\PhysicalDrive3",
+            "FriendlyName": "New USB SSD",
+            "SerialNumber": "USB-NEW-3",
+            "UniqueId": "USB-NEW-3-UID",
+            "Size": 2_000_000,
+            "BusType": "USB",
+            "IsBoot": False,
+            "IsSystem": False,
+        }
+        payload = {
+            "model_name": "New USB SSD",
+            "serial_number": "USB-NEW-3",
+            "user_capacity": {"bytes": 2_000_000},
+        }
+        with patch("diskrescue.smartctl.smartctl_path", return_value="smartctl.exe"), \
+             patch("diskrescue.smartctl.read_smart", return_value=payload) as read_one:
+            device = discover_device_from_windows_disk(row)
+
+        read_one.assert_called_once()
+        self.assertEqual(device.windows_disk_number, 3)
+        self.assertTrue(device.smart_supported)
+        self.assertEqual(device.cached_payload, payload)
+        self.assertEqual(device_identity_key(device), windows_disk_identity(row))
+
     def test_required_public_functions_are_importable(self):
         self.assertTrue(callable(read_smart))
         self.assertTrue(callable(summarize))
