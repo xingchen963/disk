@@ -125,8 +125,14 @@ def _describe_pnp_veto(veto_type: int, veto_name: str = "") -> str:
     return f"{reason}；{name_label}：{name}" if name else reason
 
 
-def _find_removable_eject_parent(cfgmgr, start_devinst: int, max_depth: int = 16):
-    """Find the nearest parent devnode marked CM_DEVCAP_REMOVABLE."""
+def _get_immediate_parent_devnode(cfgmgr, start_devinst: int):
+    """Return the immediate PnP parent and its instance ID.
+
+    Do not require CM_DEVCAP_REMOVABLE/EJECTSUPPORTED here: those capability
+    bits describe different things and are not reliably exposed on every
+    USB mass-storage parent. CM_Request_Device_Eject is the authority that
+    decides whether this devnode can actually be safely removed.
+    """
     get_parent = cfgmgr.CM_Get_Parent
     get_parent.argtypes = [
         ctypes.POINTER(wintypes.ULONG),
@@ -135,16 +141,10 @@ def _find_removable_eject_parent(cfgmgr, start_devinst: int, max_depth: int = 16
     ]
     get_parent.restype = wintypes.ULONG
 
-    get_property = cfgmgr.CM_Get_DevNode_Registry_PropertyW
-    get_property.argtypes = [
-        wintypes.ULONG,
-        wintypes.ULONG,
-        ctypes.POINTER(wintypes.ULONG),
-        ctypes.c_void_p,
-        ctypes.POINTER(wintypes.ULONG),
-        wintypes.ULONG,
-    ]
-    get_property.restype = wintypes.ULONG
+    parent = wintypes.ULONG()
+    result = int(get_parent(ctypes.byref(parent), wintypes.ULONG(start_devinst), 0))
+    if result != 0:
+        return None
 
     get_device_id = cfgmgr.CM_Get_Device_IDW
     get_device_id.argtypes = [
@@ -155,41 +155,15 @@ def _find_removable_eject_parent(cfgmgr, start_devinst: int, max_depth: int = 16
     ]
     get_device_id.restype = wintypes.ULONG
 
-    current = int(start_devinst)
-    for _ in range(max(1, int(max_depth))):
-        parent = wintypes.ULONG()
-        result = int(get_parent(ctypes.byref(parent), current, 0))
-        if result != 0:
-            break
-        current = int(parent.value)
-
-        # CM_DRP_CAPABILITIES = 0x0F; CM_DEVCAP_REMOVABLE = 0x00000004.
-        capabilities = wintypes.ULONG()
-        data_type = wintypes.ULONG()
-        length = wintypes.ULONG(ctypes.sizeof(capabilities))
-        result = int(get_property(
-            current,
-            0x0000000F,
-            ctypes.byref(data_type),
-            ctypes.byref(capabilities),
-            ctypes.byref(length),
-            0,
-        ))
-        if result != 0 or not (capabilities.value & 0x00000004):
-            continue
-
-        instance_id_buffer = ctypes.create_unicode_buffer(1024)
-        id_result = int(get_device_id(
-            current, instance_id_buffer, len(instance_id_buffer), 0
-        ))
-        instance_id = instance_id_buffer.value if id_result == 0 else ""
-        return current, instance_id
-
-    return None
-
+    instance_id_buffer = ctypes.create_unicode_buffer(1024)
+    id_result = int(get_device_id(
+        parent.value, instance_id_buffer, len(instance_id_buffer), 0
+    ))
+    instance_id = instance_id_buffer.value if id_result == 0 else ""
+    return int(parent.value), instance_id
 
 def safe_eject_windows_disk(disk_number: int) -> tuple[bool, str]:
-    """Request safe removal on the removable parent devnode of one physical disk."""
+    """Request safe removal on the immediate PnP parent of one physical disk."""
     if os.name != "nt":
         return False, "安全弹出仅支持 Windows。"
     try:
@@ -228,13 +202,14 @@ def safe_eject_windows_disk(disk_number: int) -> tuple[bool, str]:
         if result != 0:
             return False, f"Windows 无法定位设备节点（错误码 0x{result:08X}）。"
 
-        # USB mass-storage devices commonly expose CM_DEVCAP_REMOVABLE
-        # on a parent devnode rather than on USBSTOR\\Disk itself.
-        eject_node = _find_removable_eject_parent(cfgmgr, int(devinst.value))
+        # For USBSTOR\Disk instances, request removal of the immediate
+        # parent devnode (the USB device), not the storage-function child.
+        # Do not filter by CM_DEVCAP_REMOVABLE: USB drivers do not expose
+        # that capability consistently on every removable-storage topology.
+        eject_node = _get_immediate_parent_devnode(cfgmgr, int(devinst.value))
         if eject_node is None:
             return False, (
-                "Windows 设备树中未找到带“可移除”标记的父设备节点；"
-                "为避免对错误节点发起移除请求，本次没有执行弹出。"
+                "Windows 无法取得该磁盘的直接父设备节点，未执行弹出。"
                 f" 磁盘实例：{disk_instance_id}"
             )
         eject_devinst, eject_instance_id = eject_node
@@ -266,7 +241,7 @@ def safe_eject_windows_disk(disk_number: int) -> tuple[bool, str]:
             )
         if result == 0x00000017:
             detail = _describe_pnp_veto(veto_type.value, veto_name.value)
-            target = f"；请求的可移除设备节点：{eject_instance_id}" if eject_instance_id else ""
+            target = f"；请求的直接父设备节点：{eject_instance_id}" if eject_instance_id else ""
             return False, f"Windows 拒绝安全弹出：{detail}{target}"
         detail = _describe_pnp_veto(veto_type.value, veto_name.value)
         suffix = f"；PnP 信息：{detail}" if veto_name.value else ""
