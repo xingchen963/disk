@@ -37,7 +37,7 @@ class SmartctlImportAndSummaryTests(unittest.TestCase):
     def test_targeted_discovery_reads_only_the_new_physical_drive(self):
         row = {
             "Number": 3,
-            "DeviceID": r"\\\\.\\PhysicalDrive3",
+            "DeviceID": r"\\.\PhysicalDrive3",
             "FriendlyName": "New USB SSD",
             "SerialNumber": "USB-NEW-3",
             "UniqueId": "USB-NEW-3-UID",
