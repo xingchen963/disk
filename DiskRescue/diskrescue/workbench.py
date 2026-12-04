@@ -123,7 +123,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("DiskRescue — 硬盘检测与数据救援 | 工作台 R13")
+        self.setWindowTitle("DiskRescue — 硬盘检测与数据救援 | 工作台 R14")
         self.resize(1440, 920)
         self.setMinimumSize(1100, 720)
 
