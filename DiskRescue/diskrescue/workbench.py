@@ -169,7 +169,7 @@ class DeviceInventoryWorker(QThread):
                         is_boot=(True if row.get("IsBoot") is None else bool(row.get("IsBoot"))),
                         is_system=(True if row.get("IsSystem") is None else bool(row.get("IsSystem"))),
                         unique_id=str(row.get("UniqueId") or row.get("Guid") or ""),
-                        pnp_device_id=str(row.get("PNPDeviceID") or ""),
+                        pnp_device_id=str(row.get("PNPDeviceID") or row.get("Path") or row.get("Location") or ""),
                         inventory_key=key,
                         smart_error="SMART 识别失败；仍可读取分区信息。",
                     ))
@@ -358,7 +358,7 @@ class MainWindow(QMainWindow):
                 if row.get("IsSystem") is not None:
                     device.is_system = bool(row.get("IsSystem"))
                 device.unique_id = str(row.get("UniqueId") or row.get("Guid") or device.unique_id or "")
-                device.pnp_device_id = str(row.get("PNPDeviceID") or device.pnp_device_id or "")
+                device.pnp_device_id = str(row.get("PNPDeviceID") or row.get("Path") or row.get("Location") or device.pnp_device_id or "")
                 device.inventory_key = key
                 if not device.model:
                     device.model = str(row.get("FriendlyName") or row.get("Model") or "")
@@ -427,7 +427,9 @@ class MainWindow(QMainWindow):
 
         if selection_preserved:
             self.current_device_index = selected_index
+            self.device_list.blockSignals(True)
             self.device_list.setCurrentItem(new_items[selected_index])
+            self.device_list.blockSignals(False)
             # Intentionally do not call selection_changed: the selected disk has
             # not changed, so no SMART, partition or file-system read is needed.
         elif new_devices:
