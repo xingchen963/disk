@@ -55,7 +55,7 @@ def _as_int(value: Any, default: int = 0) -> int:
 def list_windows_disks() -> list[dict[str, Any]]:
     """Enumerate physical disks through Windows Storage, independent of SMART support."""
     command = (
-        "Get-Disk | Select-Object Number,FriendlyName,SerialNumber,Size,"
+        "Get-Disk | Select-Object Number,FriendlyName,SerialNumber,UniqueId,Guid,Path,Location,Size,"
         "PartitionStyle,IsBoot,IsSystem,BusType,OperationalStatus,IsOffline,"
         "IsReadOnly,LogicalSectorSize,PhysicalSectorSize | ConvertTo-Json -Depth 4 -Compress"
     )
@@ -65,7 +65,7 @@ def list_windows_disks() -> list[dict[str, Any]]:
     except Exception as storage_error:
         # CIM is a fallback for older Windows/WinPE builds without the Storage cmdlets.
         cim_command = (
-            "Get-CimInstance Win32_DiskDrive | Select-Object Index,DeviceID,Model,"
+            "Get-CimInstance Win32_DiskDrive | Select-Object Index,DeviceID,PNPDeviceID,Model,"
             "SerialNumber,Size,InterfaceType,Status | ConvertTo-Json -Depth 3 -Compress"
         )
         try:
@@ -83,6 +83,11 @@ def list_windows_disks() -> list[dict[str, Any]]:
                 "Number": number,
                 "FriendlyName": row.get("Model") or "",
                 "SerialNumber": row.get("SerialNumber") or "",
+                "UniqueId": row.get("PNPDeviceID") or "",
+                "Guid": "",
+                "Path": row.get("DeviceID") or "",
+                "Location": "",
+                "PNPDeviceID": row.get("PNPDeviceID") or "",
                 "Size": _as_int(row.get("Size")),
                 "PartitionStyle": "Unknown",
                 "BusType": row.get("InterfaceType") or "Unknown",
