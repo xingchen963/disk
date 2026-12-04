@@ -29,6 +29,7 @@ class Device:
     is_system: bool = True
     unique_id: str = ""
     pnp_device_id: str = ""
+    inventory_key: str = ""
 
 
 def can_safely_eject_device(device: Any) -> tuple[bool, str]:
@@ -118,12 +119,17 @@ def windows_disk_identity(disk: dict[str, Any]) -> str:
     if serial:
         return f"serial:{serial}:size:{size}"
     model = _normal_identity(disk.get("FriendlyName") or disk.get("Model"))
-    number = int(disk.get("Number", disk.get("Index", -1)) or -1)
+    number_value = disk.get("Number")
+    if number_value is None:
+        number_value = disk.get("Index")
+    number = int(number_value if number_value is not None else -1)
     return f"fallback:{number}:{model}:{size}"
 
 
 def device_identity_key(device: Device) -> str:
     """Use the same identity scheme for a Device already in the UI cache."""
+    if getattr(device, "inventory_key", ""):
+        return device.inventory_key
     return windows_disk_identity({
         "UniqueId": getattr(device, "unique_id", ""),
         "PNPDeviceID": getattr(device, "pnp_device_id", ""),
@@ -265,6 +271,7 @@ def discover_devices() -> list[Device]:
             is_system=(True if disk.get("IsSystem") is None else bool(disk.get("IsSystem"))),
             unique_id=str(disk.get("UniqueId") or disk.get("Guid") or ""),
             pnp_device_id=str(disk.get("PNPDeviceID") or ""),
+            inventory_key=windows_disk_identity(disk),
             smart_error=(
                 match.smart_error if match else
                 (smart_scan_error or "该物理磁盘未出现在 smartctl 可访问设备列表中；分区信息仍可读取。")
@@ -308,7 +315,10 @@ def read_smart(device: Device) -> dict[str, Any]:
 
 def discover_device_from_windows_disk(disk: dict[str, Any]) -> Device:
     """Discover only one newly-arrived disk; never probe existing disks."""
-    number = int(disk.get("Number", disk.get("Index", -1)) or -1)
+    number_value = disk.get("Number")
+    if number_value is None:
+        number_value = disk.get("Index")
+    number = int(number_value if number_value is not None else -1)
     if number < 0:
         raise SmartctlError("Windows 没有提供有效的物理磁盘编号。")
 
@@ -329,6 +339,7 @@ def discover_device_from_windows_disk(disk: dict[str, Any]) -> Device:
         is_system=(True if disk.get("IsSystem") is None else bool(disk.get("IsSystem"))),
         unique_id=str(disk.get("UniqueId") or disk.get("Guid") or ""),
         pnp_device_id=str(disk.get("PNPDeviceID") or ""),
+        inventory_key=windows_disk_identity(disk),
     )
 
     if not smartctl_path():
