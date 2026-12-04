@@ -1,6 +1,9 @@
+import ctypes
 import unittest
 
 from diskrescue.device_notifications import (
+    WindowsDeviceChangeEventFilter,
+    _WindowsMSG,
     DBT_DEVICEARRIVAL,
     DBT_DEVICEREMOVECOMPLETE,
     DBT_DEVNODES_CHANGED,
@@ -30,6 +33,23 @@ class DeviceNotificationTests(unittest.TestCase):
 
     def test_unrelated_device_change_codes_are_ignored(self):
         self.assertFalse(is_relevant_device_change(WM_DEVICECHANGE, 0x8001))
+
+
+    def test_native_filter_forwards_storage_change_and_does_not_consume_message(self):
+        received = []
+        event_filter = WindowsDeviceChangeEventFilter(received.append)
+        event_filter._enabled = True
+
+        native_message = _WindowsMSG()
+        native_message.message = WM_DEVICECHANGE
+        native_message.wParam = DBT_DEVICEARRIVAL
+
+        result = event_filter.nativeEventFilter(
+            b"windows_generic_MSG", ctypes.addressof(native_message)
+        )
+
+        self.assertFalse(result)
+        self.assertEqual(received, [DBT_DEVICEARRIVAL])
 
 
 if __name__ == "__main__":
