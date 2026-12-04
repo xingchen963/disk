@@ -2,7 +2,13 @@ import struct
 import unittest
 import uuid
 
-from diskrescue.disk_layout import _detect_filesystem, _parse_apm, _parse_gpt, _parse_mbr
+from diskrescue.disk_layout import (
+    _describe_pnp_veto,
+    _detect_filesystem,
+    _parse_apm,
+    _parse_gpt,
+    _parse_mbr,
+)
 
 
 class MemoryDisk:
@@ -125,6 +131,34 @@ class FileSystemSignatureTests(unittest.TestCase):
         data = bytearray(4096)
         data[1024:1026] = b"HX"
         self.assertEqual(_detect_filesystem(bytes(data))[0], "Apple HFSX")
+
+
+class SafeEjectDiagnosticTests(unittest.TestCase):
+    def test_outstanding_open_does_not_claim_to_identify_a_process(self):
+        message = _describe_pnp_veto(
+            5,
+            r"USBSTOR\Disk&Ven_KIOXIA&Prod_TransMemory&Rev_PMAP\ABC&0",
+        )
+        self.assertIn("未关闭的设备句柄", message)
+        self.assertIn("没有提供占用进程名称", message)
+        self.assertIn("关联设备实例", message)
+        self.assertNotIn("占用方", message)
+
+    def test_application_veto_labels_application_module(self):
+        message = _describe_pnp_veto(3, "example.exe")
+        self.assertIn("应用程序模块：example.exe", message)
+
+    def test_service_veto_labels_service_name(self):
+        message = _describe_pnp_veto(4, "SomeService")
+        self.assertIn("服务名称：SomeService", message)
+
+    def test_driver_veto_labels_driver_name(self):
+        message = _describe_pnp_veto(7, "sample.sys")
+        self.assertIn("驱动程序名称：sample.sys", message)
+
+    def test_unknown_veto_type_is_reported_without_guessing(self):
+        message = _describe_pnp_veto(999, "")
+        self.assertIn("未知的 PnP 拒绝类型", message)
 
 
 if __name__ == "__main__":
