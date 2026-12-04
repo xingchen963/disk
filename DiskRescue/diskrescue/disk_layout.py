@@ -97,8 +97,99 @@ def list_windows_disks() -> list[dict[str, Any]]:
         return sorted(normalized, key=lambda item: item["Number"])
 
 
+def _describe_pnp_veto(veto_type: int, veto_name: str = "") -> str:
+    """Translate PNP_VETO_TYPE without treating every veto name as a process."""
+    descriptions = {
+        0: ("Windows 未说明具体拒绝原因", "拒绝标识"),
+        1: ("旧式设备不支持安全移除", "设备实例"),
+        2: ("设备仍有一个待完成的关闭操作", "设备实例"),
+        3: ("Windows 应用程序否决了移除请求", "应用程序模块"),
+        4: ("Windows 服务否决了移除请求", "服务名称"),
+        5: (
+            "Windows 检测到未关闭的设备句柄（系统没有提供占用进程名称）",
+            "关联设备实例",
+        ),
+        6: ("设备自身拒绝了移除请求", "设备实例"),
+        7: ("驱动程序拒绝了移除请求", "驱动程序名称"),
+        8: ("设备不支持此移除请求", "设备实例"),
+        9: ("设备供电不足，无法完成移除", "拒绝标识"),
+        10: ("设备不能被禁用或移除", "设备实例"),
+        11: ("旧式驱动程序阻止了移除请求", "服务名称"),
+        12: ("当前进程权限不足，无法移除设备", "拒绝标识"),
+        13: ("设备已经被移除", "拒绝标识"),
+    }
+    reason, name_label = descriptions.get(
+        int(veto_type), ("Windows 返回了未知的 PnP 拒绝类型", "拒绝标识")
+    )
+    name = str(veto_name or "").strip()
+    return f"{reason}；{name_label}：{name}" if name else reason
+
+
+def _find_removable_eject_parent(cfgmgr, start_devinst: int, max_depth: int = 16):
+    """Find the nearest parent devnode marked CM_DEVCAP_REMOVABLE."""
+    get_parent = cfgmgr.CM_Get_Parent
+    get_parent.argtypes = [
+        ctypes.POINTER(wintypes.ULONG),
+        wintypes.ULONG,
+        wintypes.ULONG,
+    ]
+    get_parent.restype = wintypes.ULONG
+
+    get_property = cfgmgr.CM_Get_DevNode_Registry_PropertyW
+    get_property.argtypes = [
+        wintypes.ULONG,
+        wintypes.ULONG,
+        ctypes.POINTER(wintypes.ULONG),
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.ULONG),
+        wintypes.ULONG,
+    ]
+    get_property.restype = wintypes.ULONG
+
+    get_device_id = cfgmgr.CM_Get_Device_IDW
+    get_device_id.argtypes = [
+        wintypes.ULONG,
+        wintypes.LPWSTR,
+        wintypes.ULONG,
+        wintypes.ULONG,
+    ]
+    get_device_id.restype = wintypes.ULONG
+
+    current = int(start_devinst)
+    for _ in range(max(1, int(max_depth))):
+        parent = wintypes.ULONG()
+        result = int(get_parent(ctypes.byref(parent), current, 0))
+        if result != 0:
+            break
+        current = int(parent.value)
+
+        # CM_DRP_CAPABILITIES = 0x0F; CM_DEVCAP_REMOVABLE = 0x00000004.
+        capabilities = wintypes.ULONG()
+        data_type = wintypes.ULONG()
+        length = wintypes.ULONG(ctypes.sizeof(capabilities))
+        result = int(get_property(
+            current,
+            0x0000000F,
+            ctypes.byref(data_type),
+            ctypes.byref(capabilities),
+            ctypes.byref(length),
+            0,
+        ))
+        if result != 0 or not (capabilities.value & 0x00000004):
+            continue
+
+        instance_id_buffer = ctypes.create_unicode_buffer(1024)
+        id_result = int(get_device_id(
+            current, instance_id_buffer, len(instance_id_buffer), 0
+        ))
+        instance_id = instance_id_buffer.value if id_result == 0 else ""
+        return current, instance_id
+
+    return None
+
+
 def safe_eject_windows_disk(disk_number: int) -> tuple[bool, str]:
-    """Request a Windows PnP safe-removal operation for one physical disk."""
+    """Request safe removal on the removable parent devnode of one physical disk."""
     if os.name != "nt":
         return False, "安全弹出仅支持 Windows。"
     try:
@@ -122,7 +213,7 @@ def safe_eject_windows_disk(disk_number: int) -> tuple[bool, str]:
     if not rows or not rows[0].get("PNPDeviceID"):
         return False, "Windows 没有返回该磁盘的 PnP 设备实例 ID。"
 
-    instance_id = str(rows[0]["PNPDeviceID"]).strip()
+    disk_instance_id = str(rows[0]["PNPDeviceID"]).strip()
     try:
         cfgmgr = ctypes.WinDLL("cfgmgr32", use_last_error=True)
         devinst = wintypes.ULONG()
@@ -133,9 +224,20 @@ def safe_eject_windows_disk(disk_number: int) -> tuple[bool, str]:
             wintypes.ULONG,
         ]
         locate.restype = wintypes.ULONG
-        result = int(locate(ctypes.byref(devinst), instance_id, 0))
+        result = int(locate(ctypes.byref(devinst), disk_instance_id, 0))
         if result != 0:
             return False, f"Windows 无法定位设备节点（错误码 0x{result:08X}）。"
+
+        # USB mass-storage devices commonly expose CM_DEVCAP_REMOVABLE
+        # on a parent devnode rather than on USBSTOR\\Disk itself.
+        eject_node = _find_removable_eject_parent(cfgmgr, int(devinst.value))
+        if eject_node is None:
+            return False, (
+                "Windows 设备树中未找到带“可移除”标记的父设备节点；"
+                "为避免对错误节点发起移除请求，本次没有执行弹出。"
+                f" 磁盘实例：{disk_instance_id}"
+            )
+        eject_devinst, eject_instance_id = eject_node
 
         request = cfgmgr.CM_Request_Device_EjectW
         request.argtypes = [
@@ -150,7 +252,7 @@ def safe_eject_windows_disk(disk_number: int) -> tuple[bool, str]:
         veto_name = ctypes.create_unicode_buffer(260)
         result = int(
             request(
-                devinst,
+                wintypes.ULONG(eject_devinst),
                 ctypes.byref(veto_type),
                 veto_name,
                 len(veto_name),
@@ -158,14 +260,19 @@ def safe_eject_windows_disk(disk_number: int) -> tuple[bool, str]:
             )
         )
         if result == 0:
-            return True, "Windows 已接受安全弹出请求，可以移除该设备。"
-        detail = f"；占用方：{veto_name.value}" if veto_name.value else ""
+            return True, (
+                "Windows 已接受安全弹出请求，可以移除该设备。"
+                + (f" 设备节点：{eject_instance_id}" if eject_instance_id else "")
+            )
         if result == 0x00000017:
-            return False, f"设备仍在使用，Windows 拒绝弹出{detail}"
-        return False, f"Windows 安全弹出失败（错误码 0x{result:08X}）{detail}"
+            detail = _describe_pnp_veto(veto_type.value, veto_name.value)
+            target = f"；请求的可移除设备节点：{eject_instance_id}" if eject_instance_id else ""
+            return False, f"Windows 拒绝安全弹出：{detail}{target}"
+        detail = _describe_pnp_veto(veto_type.value, veto_name.value)
+        suffix = f"；PnP 信息：{detail}" if veto_name.value else ""
+        return False, f"Windows 安全弹出失败（错误码 0x{result:08X}）{suffix}"
     except (AttributeError, OSError, TypeError, ValueError) as exc:
         return False, f"调用 Windows 设备管理接口失败：{exc}"
-
 
 def _normal(value: Any) -> str:
     return "".join(ch for ch in str(value or "").upper() if ch.isalnum())
