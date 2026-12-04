@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from .main_window import DeviceReadWorker, DiscoveryWorker, PartitionMap, human_bytes, percent
+from .device_notifications import WindowsDeviceChangeEventFilter
 from .disk_layout import safe_eject_windows_disk
 from .smartctl import Device, can_safely_eject_device
 from .smart_report import build_smart_report
@@ -153,12 +154,68 @@ class MainWindow(QMainWindow):
         self._browser_search_active = False
         self._eject_worker: SafeEjectWorker | None = None
         self._pending_disk_rescan = False
+        self._device_change_pending = False
+        self._closing = False
+        self._device_change_timer = QTimer(self)
+        self._device_change_timer.setSingleShot(True)
+        self._device_change_timer.timeout.connect(self._run_pending_device_change_scan)
+        self._device_event_filter = None
+        self._device_event_filter_installed = False
 
         self._build_menus_and_toolbar()
         self._build_workbench()
         self._apply_workbench_style()
-        self.statusBar().showMessage("扇区与分区元数据只读 · 已挂载卷文件操作需单独确认")
+        self._install_device_change_notifications()
+        self.statusBar().showMessage("扇区与分区元数据只读 · 已挂载卷文件操作需单独确认 · 已开启设备自动检测")
         QTimer.singleShot(0, self.scan)
+
+    def _install_device_change_notifications(self):
+        """Listen for Windows PnP arrival/removal broadcasts."""
+        if os.name != "nt":
+            return
+        app = QApplication.instance()
+        if app is None:
+            return
+        self._device_event_filter = WindowsDeviceChangeEventFilter(
+            self._on_windows_device_change
+        )
+        app.installNativeEventFilter(self._device_event_filter)
+        self._device_event_filter_installed = True
+
+    def _on_windows_device_change(self, event_code: int):
+        # Native notifications can arrive in bursts (device node + interface +
+        # volume). Restart one single-shot timer so they become one inventory scan.
+        if self._closing:
+            return
+        self._device_change_pending = True
+        self._device_change_timer.start(1100)
+
+    def _run_pending_device_change_scan(self):
+        if self._closing or not self._device_change_pending:
+            return
+        discovery_busy = (
+            self._discovery_thread is not None
+            and self._discovery_thread.isRunning()
+        )
+        eject_busy = (
+            self._eject_worker is not None
+            and self._eject_worker.isRunning()
+        )
+        read_busy = any(
+            worker is not None and worker.isRunning()
+            for worker in self._read_workers.values()
+        )
+        if discovery_busy or eject_busy or read_busy:
+            # Completion handlers retry this queued refresh; do not overlap
+            # discovery with SMART/partition reads or an eject operation.
+            return
+
+        self._device_change_pending = False
+        self.statusBar().showMessage(
+            "检测到 Windows 设备变化，正在自动刷新磁盘清单……",
+            6000,
+        )
+        self.scan()
 
     def _build_menus_and_toolbar(self):
         file_menu = self.menuBar().addMenu("文件(&F)")
@@ -871,7 +928,10 @@ class MainWindow(QMainWindow):
         self._eject_worker = None
         if self._pending_disk_rescan:
             self._pending_disk_rescan = False
-            QTimer.singleShot(900, self.scan)
+            self._device_change_pending = True
+            self._device_change_timer.start(900)
+        elif self._device_change_pending and not self._closing:
+            QTimer.singleShot(200, self._run_pending_device_change_scan)
 
     def _tree_selection_changed(self, current, previous):
         if self._building_tree or current is None:
@@ -2057,6 +2117,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 f"读取失败：{self._read_errors[index]}；双击磁盘可重试。"
             )
+        if self._device_change_pending and not self._closing:
+            QTimer.singleShot(150, self._run_pending_device_change_scan)
 
 
     def _on_discovery_failed(self, message):
@@ -2066,6 +2128,8 @@ class MainWindow(QMainWindow):
 
     def _on_discovery_thread_finished(self):
         self._discovery_thread = None
+        if self._device_change_pending and not self._closing:
+            QTimer.singleShot(250, self._run_pending_device_change_scan)
 
     def _clear_workbench(self):
         self.disk_summary.setText("正在读取所选磁盘……")
@@ -2091,6 +2155,12 @@ class MainWindow(QMainWindow):
 
 
     def closeEvent(self, event):
+        self._closing = True
+        self._device_change_timer.stop()
+        app = QApplication.instance()
+        if app is not None and self._device_event_filter_installed:
+            app.removeNativeEventFilter(self._device_event_filter)
+            self._device_event_filter_installed = False
         for worker in self._search_workers.values():
             if worker is not None and worker.isRunning():
                 worker.requestInterruption()
