@@ -111,7 +111,7 @@ def windows_disk_identity(disk: dict[str, Any]) -> str:
     unique_id = _normal_identity(disk.get("UniqueId") or disk.get("Guid"))
     if unique_id:
         return f"uid:{unique_id}"
-    pnp_id = _normal_identity(disk.get("PNPDeviceID"))
+    pnp_id = _normal_identity(disk.get("PNPDeviceID") or disk.get("Path") or disk.get("Location"))
     if pnp_id:
         return f"pnp:{pnp_id}"
     serial = _normal_identity(disk.get("SerialNumber"))
@@ -270,7 +270,7 @@ def discover_devices() -> list[Device]:
             is_boot=(True if disk.get("IsBoot") is None else bool(disk.get("IsBoot"))),
             is_system=(True if disk.get("IsSystem") is None else bool(disk.get("IsSystem"))),
             unique_id=str(disk.get("UniqueId") or disk.get("Guid") or ""),
-            pnp_device_id=str(disk.get("PNPDeviceID") or ""),
+            pnp_device_id=str(disk.get("PNPDeviceID") or disk.get("Path") or disk.get("Location") or ""),
             inventory_key=windows_disk_identity(disk),
             smart_error=(
                 match.smart_error if match else
