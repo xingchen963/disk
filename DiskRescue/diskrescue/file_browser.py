@@ -101,6 +101,63 @@ def validate_file_open_target(path: str, root_path: str) -> tuple[bool, str]:
     return True, ""
 
 
+def _windows_entry_metadata(entry: os.DirEntry) -> dict[str, Any]:
+    """Build one listing row from a single DirEntry.stat call where possible."""
+    info = entry.stat(follow_symlinks=False)
+    attributes = getattr(info, "st_file_attributes", 0)
+    is_link = bool(stat.S_ISLNK(info.st_mode) or attributes & _FILE_ATTRIBUTE_REPARSE_POINT)
+    is_dir = bool(not is_link and stat.S_ISDIR(info.st_mode))
+    is_file = bool(not is_link and stat.S_ISREG(info.st_mode))
+
+    if is_link:
+        kind = "链接 / 重解析点（不跟随）"
+    elif is_dir:
+        kind = "文件夹"
+    elif is_file:
+        kind = "文件"
+    else:
+        kind = "其他"
+
+    flags = []
+    if entry.name.startswith(".") or attributes & _FILE_ATTRIBUTE_HIDDEN:
+        flags.append("隐藏")
+    if attributes & _FILE_ATTRIBUTE_SYSTEM:
+        flags.append("系统")
+    if not (info.st_mode & stat.S_IWUSR):
+        flags.append("只读")
+    if is_link:
+        flags.append("不跟随链接")
+
+    try:
+        modified = datetime.fromtimestamp(info.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+    except (OverflowError, OSError, TypeError, ValueError):
+        modified = "未知"
+
+    file_id = int(getattr(info, "st_ino", 0) or 0)
+    if file_id <= 0:
+        # Some Windows file-system providers omit the index from DirEntry.stat().
+        # Keep this slower fallback only for those providers.
+        try:
+            file_id = int(getattr(os.stat(entry.path, follow_symlinks=False), "st_ino", 0) or 0)
+        except (OSError, TypeError, ValueError, OverflowError):
+            file_id = 0
+
+    return {
+        "name": entry.name,
+        "kind": kind,
+        "path": entry.path,
+        "size": int(info.st_size) if is_file else None,
+        "modified": modified,
+        "created": format_creation_time(info),
+        "attributes": "；".join(flags) or "正常",
+        "id": file_id if file_id > 0 else None,
+        "id_type": "文件 ID" if file_id > 0 else "",
+        "is_dir": is_dir,
+        "is_file": is_file,
+        "is_link": is_link,
+    }
+
+
 def list_windows_directory(
     path: str,
     root_path: str,
@@ -125,66 +182,10 @@ def list_windows_directory(
                 if len(entries) >= max_entries:
                     truncated = True
                     break
-
                 try:
-                    info = entry.stat(follow_symlinks=False)
-                    attributes = getattr(info, "st_file_attributes", 0)
-                    is_link = _is_reparse_or_link(entry)
-                    is_dir = False if is_link else entry.is_dir(follow_symlinks=False)
-                    is_file = False if is_link else entry.is_file(follow_symlinks=False)
-                    if is_link:
-                        kind = "链接 / 重解析点（不跟随）"
-                    elif is_dir:
-                        kind = "文件夹"
-                    elif is_file:
-                        kind = "文件"
-                    else:
-                        kind = "其他"
-
-                    flags = []
-                    if entry.name.startswith(".") or attributes & _FILE_ATTRIBUTE_HIDDEN:
-                        flags.append("隐藏")
-                    if attributes & _FILE_ATTRIBUTE_SYSTEM:
-                        flags.append("系统")
-                    if not (info.st_mode & stat.S_IWUSR):
-                        flags.append("只读")
-                    if is_link:
-                        flags.append("不跟随链接")
-
-                    modified = ""
-                    try:
-                        modified = datetime.fromtimestamp(info.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
-                    except (OverflowError, OSError, ValueError):
-                        modified = "未知"
-
-                    # On Windows, DirEntry.stat() may return st_ino=0 even
-                    # when os.stat() provides the volume file index. Query the
-                    # path directly and do not follow symbolic links/reparse points.
-                    id_info = None
-                    try:
-                        id_info = os.stat(entry.path, follow_symlinks=False)
-                        file_id = int(getattr(id_info, "st_ino", 0) or 0)
-                    except (OSError, TypeError, ValueError, OverflowError):
-                        file_id = 0
-
-                    creation_info = id_info if id_info is not None else info
-                    entries.append({
-                        "name": entry.name,
-                        "kind": kind,
-                        "path": entry.path,
-                        "size": int(info.st_size) if is_file else None,
-                        "modified": modified,
-                        "created": format_creation_time(creation_info),
-                        "attributes": "；".join(flags) or "正常",
-                        "id": file_id if file_id > 0 else None,
-                        "id_type": "文件 ID" if file_id > 0 else "",
-                        "is_dir": bool(is_dir),
-                        "is_file": bool(is_file),
-                        "is_link": bool(is_link),
-                    })
+                    entries.append(_windows_entry_metadata(entry))
                 except OSError as exc:
                     warnings.append(f"{entry.name}：{exc}")
-
     except OSError as exc:
         return {
             "path": target,
@@ -203,6 +204,181 @@ def list_windows_directory(
         "error": "",
     }
 
+
+def search_windows_volume(
+    root_path: str,
+    query: str,
+    max_scanned: int = 200_000,
+    max_results: int = 5_000,
+    cancel_check=None,
+    progress_callback=None,
+) -> dict[str, Any]:
+    """Recursively search names on one mounted volume without following reparse points."""
+    needle = str(query or "").strip().casefold()
+    if not needle:
+        return {"entries": [], "scanned": 0, "truncated": False, "cancelled": False,
+                "warnings": [], "error": "请输入要搜索的文件名或文件夹名。"}
+    if max_scanned <= 0 or max_results <= 0:
+        return {"entries": [], "scanned": 0, "truncated": False, "cancelled": False,
+                "warnings": [], "error": "搜索上限必须大于零。"}
+
+    root = os.path.abspath(os.path.normpath(root_path))
+    if not os.path.isdir(root) or _path_has_reparse_component(root, root):
+        return {"entries": [], "scanned": 0, "truncated": False, "cancelled": False,
+                "warnings": [], "error": "所选分区根目录不可访问或包含重解析点。"}
+
+    pending = [root]
+    entries: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    scanned = 0
+    truncated = False
+    cancelled = False
+
+    while pending:
+        if cancel_check is not None and cancel_check():
+            cancelled = True
+            break
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as iterator:
+                for child in iterator:
+                    if cancel_check is not None and cancel_check():
+                        cancelled = True
+                        break
+                    if scanned >= max_scanned or len(entries) >= max_results:
+                        truncated = True
+                        break
+                    scanned += 1
+                    try:
+                        item = _windows_entry_metadata(child)
+                    except OSError as exc:
+                        warnings.append(f"{child.path}：{exc}")
+                        continue
+
+                    if item["is_dir"]:
+                        pending.append(item["path"])
+                    if needle in item["name"].casefold():
+                        entries.append(item)
+
+                    if progress_callback is not None and scanned % 1000 == 0:
+                        progress_callback(scanned)
+                if cancelled or truncated:
+                    break
+        except OSError as exc:
+            warnings.append(f"{directory}：{exc}")
+
+    if pending and not cancelled:
+        truncated = True
+    entries.sort(key=lambda item: (item["path"].casefold(), not item["is_dir"]))
+    if progress_callback is not None:
+        progress_callback(scanned)
+    return {
+        "entries": entries,
+        "scanned": scanned,
+        "truncated": truncated,
+        "cancelled": cancelled,
+        "warnings": warnings,
+        "error": "",
+    }
+
+
+def validate_file_delete_target(path: str, root_path: str) -> tuple[bool, str]:
+    """Allow moving a file/folder to the recycle bin, but never the volume root or links."""
+    if not is_path_within_root(path, root_path):
+        return False, "删除目标超出当前分区范围，已阻止。"
+    target = os.path.abspath(os.path.normpath(path))
+    root = os.path.abspath(os.path.normpath(root_path))
+    if os.path.normcase(target) == os.path.normcase(root):
+        return False, "为避免清空整个分区，禁止删除分区根目录。"
+    if _path_has_reparse_component(target, root):
+        return False, "路径包含符号链接或 Windows 重解析点，已阻止删除。"
+    try:
+        info = os.lstat(target)
+    except OSError as exc:
+        return False, f"无法访问删除目标：{exc}"
+    attributes = getattr(info, "st_file_attributes", 0)
+    if stat.S_ISLNK(info.st_mode) or attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
+        return False, "目标是符号链接或重解析点，不允许删除。"
+    if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+        return False, "只允许删除普通文件或文件夹。"
+    return True, ""
+
+
+def _copy_tree_without_links(source: str, destination: str) -> None:
+    """Copy a tree while rejecting links/reparse points instead of following them."""
+    info = os.lstat(source)
+    attributes = getattr(info, "st_file_attributes", 0)
+    if stat.S_ISLNK(info.st_mode) or attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
+        raise OSError(f"不复制符号链接或重解析点：{source}")
+    if stat.S_ISREG(info.st_mode):
+        import shutil
+        shutil.copy2(source, destination, follow_symlinks=False)
+        return
+    if not stat.S_ISDIR(info.st_mode):
+        raise OSError(f"不支持复制该项目类型：{source}")
+
+    os.mkdir(destination)
+    with os.scandir(source) as iterator:
+        for child in iterator:
+            child_info = child.stat(follow_symlinks=False)
+            child_attributes = getattr(child_info, "st_file_attributes", 0)
+            if stat.S_ISLNK(child_info.st_mode) or child_attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
+                raise OSError(f"目录中包含链接或重解析点，已停止复制：{child.path}")
+            child_destination = os.path.join(destination, child.name)
+            _copy_tree_without_links(child.path, child_destination)
+    import shutil
+    shutil.copystat(source, destination, follow_symlinks=False)
+
+
+def copy_paths_to_directory(
+    sources: list[str],
+    destination: str,
+    root_path: str,
+) -> dict[str, Any]:
+    """Copy clipboard file URLs into the selected mounted volume without overwriting."""
+    target_dir = os.path.abspath(os.path.normpath(destination))
+    if not is_path_within_root(target_dir, root_path) or _path_has_reparse_component(target_dir, root_path):
+        return {"copied": [], "skipped": [], "errors": ["粘贴目标超出当前分区或包含重解析点。"]}
+    if not os.path.isdir(target_dir):
+        return {"copied": [], "skipped": [], "errors": ["粘贴目标不是可访问的文件夹。"]}
+
+    import shutil
+    copied: list[str] = []
+    skipped: list[str] = []
+    errors: list[str] = []
+    for raw_source in sources:
+        source = os.path.abspath(os.path.normpath(str(raw_source or "")))
+        name = os.path.basename(source.rstrip("\\/"))
+        if not name or not os.path.exists(source):
+            skipped.append(f"{source}（路径不存在或无效）")
+            continue
+        destination_path = os.path.join(target_dir, name)
+        if os.path.normcase(source) == os.path.normcase(destination_path):
+            skipped.append(f"{name}（源与目标相同）")
+            continue
+        if os.path.exists(destination_path):
+            skipped.append(f"{name}（目标已存在，未覆盖）")
+            continue
+        if os.path.isdir(source) and is_path_within_root(target_dir, source):
+            skipped.append(f"{name}（不能把文件夹复制到自身内部）")
+            continue
+        try:
+            source_info = os.lstat(source)
+            source_attributes = getattr(source_info, "st_file_attributes", 0)
+            if stat.S_ISLNK(source_info.st_mode) or source_attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
+                raise OSError("源项目是符号链接或重解析点，不复制。")
+            _copy_tree_without_links(source, destination_path)
+            copied.append(destination_path)
+        except (OSError, shutil.Error) as exc:
+            try:
+                if os.path.isdir(destination_path) and not os.path.islink(destination_path):
+                    shutil.rmtree(destination_path)
+                elif os.path.exists(destination_path):
+                    os.remove(destination_path)
+            except OSError:
+                pass
+            errors.append(f"{source}：{exc}")
+    return {"copied": copied, "skipped": skipped, "errors": errors}
 
 def catalog_directory_entries(
     catalog: dict[str, Any] | None,

@@ -8,11 +8,13 @@ workspace on the right. All disk operations remain read-only.
 import json
 import os
 import posixpath
+from collections import OrderedDict
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, QThread, Signal, QUrl
+from PySide6.QtCore import Qt, QTimer, QThread, Signal, QUrl, QMimeData, QFile
 from PySide6.QtGui import QAction, QColor, QPalette, QDesktopServices
 from PySide6.QtWidgets import (
+    QApplication,
     QAbstractItemView,
     QFrame,
     QGridLayout,
@@ -42,8 +44,11 @@ from .smartctl import Device
 from .smart_report import build_smart_report
 from .file_browser import (
     catalog_directory_entries,
+    copy_paths_to_directory,
     list_windows_directory,
     read_text_preview,
+    search_windows_volume,
+    validate_file_delete_target,
     validate_file_open_target,
     windows_root_for_partition,
 )
@@ -66,12 +71,32 @@ class DirectoryReadWorker(QThread):
         self.completed.emit(self.token, result)
 
 
+class DirectorySearchWorker(QThread):
+    completed = Signal(int, object)
+    progress = Signal(int)
+
+    def __init__(self, token: int, root_path: str, query: str, parent=None):
+        super().__init__(parent)
+        self.token = token
+        self.root_path = root_path
+        self.query = query
+
+    def run(self):
+        result = search_windows_volume(
+            self.root_path,
+            self.query,
+            cancel_check=self.isInterruptionRequested,
+            progress_callback=self.progress.emit,
+        )
+        self.completed.emit(self.token, result)
+
+
 class MainWindow(QMainWindow):
     """Partition-oriented, read-only DiskRescue workbench."""
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("DiskRescue — 硬盘检测与数据救援 | 工作台 R11")
+        self.setWindowTitle("DiskRescue — 硬盘检测与数据救援 | 工作台 R12")
         self.resize(1440, 920)
         self.setMinimumSize(1100, 720)
 
@@ -97,11 +122,14 @@ class MainWindow(QMainWindow):
         self._browser_report: dict[str, Any] | None = None
         self._browser_generation = 0
         self._browser_workers: dict[int, DirectoryReadWorker] = {}
+        self._search_workers: dict[int, DirectorySearchWorker] = {}
+        self._directory_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._browser_search_active = False
 
         self._build_menus_and_toolbar()
         self._build_workbench()
         self._apply_workbench_style()
-        self.statusBar().showMessage("安全模式 · 仅执行磁盘与文件系统只读检查")
+        self.statusBar().showMessage("扇区与分区元数据只读 · 已挂载卷文件操作需单独确认")
         QTimer.singleShot(0, self.scan)
 
     def _build_menus_and_toolbar(self):
@@ -136,8 +164,9 @@ class MainWindow(QMainWindow):
         root.setSpacing(5)
 
         self.banner = QLabel(
-            "安全模式：磁盘身份、分区表、文件系统和目录信息均以只读方式检查。"
-            "扇区预览不提供写入、格式化或修复操作。"
+            "安全模式：磁盘身份、分区表、原始扇区和文件系统元数据只读。"
+            "已挂载的 Windows 分区可在文件浏览器中复制、粘贴或移至回收站；"
+            "这些文件操作不会修改分区表或原始扇区。"
         )
         self.banner.setWordWrap(True)
         self.banner.setObjectName("safetyBanner")
@@ -326,6 +355,19 @@ class MainWindow(QMainWindow):
         navigation.addWidget(self.file_go_button)
         layout.addLayout(navigation)
 
+        search_row = QHBoxLayout()
+        self.file_search_edit = QLineEdit()
+        self.file_search_edit.setPlaceholderText("搜索当前分区内的文件名 / 文件夹名（递归）")
+        self.file_search_edit.returnPressed.connect(self._search_windows_volume)
+        self.file_search_button = QPushButton("搜索整个分区")
+        self.file_search_button.clicked.connect(self._search_windows_volume)
+        self.file_search_clear_button = QPushButton("清除搜索")
+        self.file_search_clear_button.clicked.connect(self._clear_file_search)
+        search_row.addWidget(self.file_search_edit, 1)
+        search_row.addWidget(self.file_search_button)
+        search_row.addWidget(self.file_search_clear_button)
+        layout.addLayout(search_row)
+
         self.file_id_hint = QLabel(
             "图标区分文件类型。文件 ID / CNID 是文件系统内部编号，用于关联对象与元数据；不是路径，也不是全局唯一编号。"
         )
@@ -349,8 +391,28 @@ class MainWindow(QMainWindow):
             "用于区分文件系统对象、关联目录及元数据；不是路径，也不是跨磁盘全局唯一值。"
         )
         self.file_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.file_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.file_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.file_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.file_table.setSortingEnabled(False)
+        self.file_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.file_table.customContextMenuRequested.connect(self._show_file_context_menu)
+        self.copy_files_action = QAction("复制", self)
+        self.copy_files_action.setShortcut("Ctrl+C")
+        self.copy_files_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.copy_files_action.triggered.connect(self._copy_selected_files)
+        self.paste_files_action = QAction("粘贴", self)
+        self.paste_files_action.setShortcut("Ctrl+V")
+        self.paste_files_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.paste_files_action.triggered.connect(self._paste_files)
+        self.delete_files_action = QAction("移至回收站", self)
+        self.delete_files_action.setShortcut("Delete")
+        self.delete_files_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.delete_files_action.triggered.connect(self._delete_selected_files)
+        self.copy_path_action = QAction("复制路径", self)
+        self.copy_path_action.triggered.connect(self._copy_selected_paths)
+        for action in (self.copy_files_action, self.paste_files_action,
+                       self.delete_files_action, self.copy_path_action):
+            self.file_table.addAction(action)
         self.file_table.setAlternatingRowColors(True)
         self.file_table.horizontalHeader().setStretchLastSection(True)
         for col, width in enumerate((90, 250, 135, 155, 155, 160)):
@@ -367,13 +429,14 @@ class MainWindow(QMainWindow):
         preview_panel = QWidget()
         preview_layout = QVBoxLayout(preview_panel)
         preview_layout.setContentsMargins(0, 4, 0, 0)
-        preview_label = QLabel("文件信息 / 文本预览（只读）")
+        preview_label = QLabel("文件信息 / 文本预览")
         preview_label.setObjectName("panelTitle")
         preview_layout.addWidget(preview_label)
         self.file_preview = QPlainTextEdit()
         self.file_preview.setReadOnly(True)
         self.file_preview.setPlaceholderText(
-            "单击文件查看属性；双击文件夹进入目录；双击普通文件尝试读取有限长度的文本预览。"
+            "单击文件查看属性；双击文件夹进入目录；双击普通文件调用 Windows 默认关联程序。"
+            "可在文件列表中使用右键菜单或 Ctrl+C / Ctrl+V / Delete。"
         )
         preview_layout.addWidget(self.file_preview, 1)
         self.file_vertical_splitter.addWidget(preview_panel)
@@ -389,6 +452,9 @@ class MainWindow(QMainWindow):
         self.file_path_edit.setEnabled(False)
         self.file_open_button.setEnabled(False)
         self.file_preview_button.setEnabled(False)
+        self.file_search_edit.setEnabled(False)
+        self.file_search_button.setEnabled(False)
+        self.file_search_clear_button.setEnabled(False)
         self.detail_tabs.addTab(page, "浏览文件")
 
     def _build_sector_tab(self):
@@ -1078,6 +1144,11 @@ class MainWindow(QMainWindow):
 
     def _reset_file_browser(self, message):
         self._browser_generation += 1
+        for worker in self._search_workers.values():
+            if worker.isRunning():
+                worker.requestInterruption()
+        self._browser_search_active = False
+        self._directory_cache.clear()
         self._browser_kind = "none"
         self._browser_root = ""
         self._browser_path = ""
@@ -1094,6 +1165,10 @@ class MainWindow(QMainWindow):
         self.file_go_button.setEnabled(False)
         self.file_open_button.setEnabled(False)
         self.file_preview_button.setEnabled(False)
+        self.file_search_edit.clear()
+        self.file_search_edit.setEnabled(False)
+        self.file_search_button.setEnabled(False)
+        self.file_search_clear_button.setEnabled(False)
 
     def _configure_file_browser(self, partition, hfs_report=None):
         self._reset_file_browser("正在准备所选分区的只读文件浏览器……")
@@ -1105,6 +1180,9 @@ class MainWindow(QMainWindow):
             self.file_path_edit.setEnabled(True)
             self.file_refresh_button.setEnabled(True)
             self.file_go_button.setEnabled(True)
+            self.file_search_edit.setEnabled(True)
+            self.file_search_button.setEnabled(True)
+            self.file_search_clear_button.setEnabled(True)
             self._navigate_windows_directory(root, add_history=False)
             return
 
@@ -1114,6 +1192,9 @@ class MainWindow(QMainWindow):
             self._browser_path = "/"
             self.file_path_edit.setEnabled(True)
             self.file_go_button.setEnabled(True)
+            self.file_search_edit.setEnabled(False)
+            self.file_search_button.setEnabled(False)
+            self.file_search_clear_button.setEnabled(False)
             self._navigate_hfs_directory("/", add_history=False)
             return
 
@@ -1149,6 +1230,12 @@ class MainWindow(QMainWindow):
             self.file_summary.setText("访问路径超出当前分区范围，已阻止。")
             return
 
+        for worker in self._search_workers.values():
+            if worker.isRunning():
+                worker.requestInterruption()
+        self._browser_search_active = False
+        if self.file_search_edit.text():
+            self.file_search_edit.clear()
         if add_history and self._browser_path and target != self._browser_path:
             self._browser_history.append(self._browser_path)
         self._browser_kind = "windows"
@@ -1160,6 +1247,13 @@ class MainWindow(QMainWindow):
 
         self._browser_generation += 1
         token = self._browser_generation
+        cache_key = os.path.normcase(target)
+        cached = self._directory_cache.get(cache_key)
+        if cached is not None:
+            self._directory_cache.move_to_end(cache_key)
+            self._on_windows_directory_ready(token, cached)
+            self.statusBar().showMessage("已从目录缓存快速打开。")
+            return
         worker = DirectoryReadWorker(token, target, self._browser_root, self)
         self._browser_workers[token] = worker
         worker.completed.connect(self._on_windows_directory_ready)
@@ -1170,6 +1264,77 @@ class MainWindow(QMainWindow):
         worker.finished.connect(worker.deleteLater)
         worker.start()
 
+    def _search_windows_volume(self):
+        if self._browser_kind != "windows" or not self._browser_root:
+            self.statusBar().showMessage("递归搜索仅支持已挂载的 Windows 分区。")
+            return
+        query = self.file_search_edit.text().strip()
+        if not query:
+            self.statusBar().showMessage("请输入要搜索的文件名或文件夹名。")
+            self.file_search_edit.setFocus()
+            return
+
+        for worker in self._search_workers.values():
+            if worker.isRunning():
+                worker.requestInterruption()
+        self._browser_generation += 1
+        token = self._browser_generation
+        self._browser_search_active = True
+        self.file_table.setRowCount(0)
+        self.file_preview.clear()
+        self.file_summary.setText(f"正在整个分区搜索：{query}")
+        self.file_search_button.setEnabled(False)
+        worker = DirectorySearchWorker(token, self._browser_root, query, self)
+        self._search_workers[token] = worker
+        worker.completed.connect(self._on_windows_search_ready)
+        worker.progress.connect(
+            lambda scanned, request_token=token: self._on_search_progress(request_token, scanned)
+        )
+        worker.finished.connect(
+            lambda request_token=token, request_worker=worker:
+                self._on_search_worker_finished(request_token, request_worker)
+        )
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_search_progress(self, token, scanned):
+        if token == self._browser_generation:
+            self.statusBar().showMessage(f"正在搜索整个分区……已检查 {scanned:,} 个项目")
+
+    def _on_windows_search_ready(self, token, result):
+        if token != self._browser_generation or self._browser_kind != "windows":
+            return
+        self.file_search_button.setEnabled(True)
+        if result.get("error"):
+            self.file_summary.setText(result["error"])
+            return
+        entries = result.get("entries", [])
+        self._render_file_entries(entries)
+        message = (
+            f"搜索“{self.file_search_edit.text().strip()}” · "
+            f"扫描 {result.get('scanned', 0):,} 个项目 · 找到 {len(entries):,} 个匹配项"
+        )
+        if result.get("truncated"):
+            message += " · 达到搜索上限，请缩小关键词"
+        if result.get("cancelled"):
+            message += " · 搜索已取消"
+        if result.get("warnings"):
+            message += f" · {len(result['warnings']):,} 个目录或项目无法读取"
+        if not entries:
+            message += " · 没有匹配项"
+        self.file_summary.setText(message)
+
+    def _on_search_worker_finished(self, token, worker):
+        if self._search_workers.get(token) is worker:
+            self._search_workers.pop(token, None)
+
+    def _clear_file_search(self):
+        if self._browser_kind != "windows":
+            return
+        self.file_search_edit.clear()
+        self._browser_search_active = False
+        self._navigate_windows_directory(self._browser_path, add_history=False)
+
     @staticmethod
     def _path_is_within_root(path, root):
         from .file_browser import is_path_within_root
@@ -1178,6 +1343,12 @@ class MainWindow(QMainWindow):
     def _on_windows_directory_ready(self, token, result):
         if token != self._browser_generation or self._browser_kind != "windows":
             return
+        if not result.get("error"):
+            cache_key = os.path.normcase(os.path.abspath(result.get("path") or self._browser_path))
+            self._directory_cache[cache_key] = result
+            self._directory_cache.move_to_end(cache_key)
+            while len(self._directory_cache) > 12:
+                self._directory_cache.popitem(last=False)
         if result.get("error"):
             self.file_summary.setText(result["error"])
             self.file_table.setRowCount(0)
@@ -1189,7 +1360,7 @@ class MainWindow(QMainWindow):
         file_count = sum(1 for item in entries if item.get("is_file"))
         summary = (
             f"{self._browser_path} · {folder_count:,} 个文件夹 · "
-            f"{file_count:,} 个文件 · 只读浏览"
+            f"{file_count:,} 个文件 · 文件列表"
         )
         if result.get("truncated"):
             summary += " · 目录项目达到显示上限，列表已截断"
@@ -1226,61 +1397,70 @@ class MainWindow(QMainWindow):
         )
 
     def _render_file_entries(self, entries):
-        self.file_table.setRowCount(len(entries))
-        for row, entry in enumerate(entries):
-            size = (
-                f"{int(entry.get('child_count') or 0):,} 项"
-                if entry.get("is_dir") and entry.get("child_count") is not None
-                else "—" if entry.get("is_dir")
-                else human_bytes(entry.get("size"))
-            )
-            identifier = entry.get("id")
-            id_label = str(entry.get("id_type") or "文件系统 ID")
-            if identifier is None or identifier == "":
-                id_text = "—"
-            else:
-                try:
-                    id_text = f"{id_label}：{int(identifier):,}"
-                except (TypeError, ValueError, OverflowError):
-                    id_text = f"{id_label}：{identifier}"
+        self.file_table.setUpdatesEnabled(False)
+        signals_were_blocked = self.file_table.blockSignals(True)
+        try:
+            self.file_table.setRowCount(len(entries))
+            for row, entry in enumerate(entries):
+                size = (
+                    f"{int(entry.get('child_count') or 0):,} 项"
+                    if entry.get("is_dir") and entry.get("child_count") is not None
+                    else "—" if entry.get("is_dir")
+                    else human_bytes(entry.get("size"))
+                )
+                identifier = entry.get("id")
+                id_label = str(entry.get("id_type") or "文件系统 ID")
+                if identifier is None or identifier == "":
+                    id_text = "—"
+                else:
+                    try:
+                        id_text = f"{id_label}：{int(identifier):,}"
+                    except (TypeError, ValueError, OverflowError):
+                        id_text = f"{id_label}：{identifier}"
 
-            values = [
-                str(entry.get("kind") or ""),
-                str(entry.get("name") or ""),
-                size,
-                str(entry.get("modified") or "—"),
-                str(entry.get("created") or "未知"),
-                str(entry.get("attributes") or "—"),
-                id_text,
-            ]
-            for col, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                if col == 1:
-                    item.setData(USER_ROLE, entry)
-                    if entry.get("is_link"):
-                        icon_kind = QStyle.StandardPixmap.SP_FileLinkIcon
-                        icon_tip = "链接 / 重解析点；为安全起见不会跟随"
-                    elif entry.get("is_dir"):
-                        icon_kind = QStyle.StandardPixmap.SP_DirIcon
-                        icon_tip = "文件夹；双击进入"
-                    elif entry.get("is_file"):
-                        icon_kind = QStyle.StandardPixmap.SP_FileIcon
-                        icon_tip = "文件；双击尝试只读预览"
-                    else:
-                        icon_kind = QStyle.StandardPixmap.SP_MessageBoxWarning
-                        icon_tip = "未知类型项目"
-                    item.setIcon(self.style().standardIcon(icon_kind))
-                    item.setToolTip(icon_tip)
-                elif col == 6 and identifier is not None:
-                    item.setToolTip(
-                        "文件系统内部标识。Windows 文件 ID 或 HFS+ / HFSX CNID；"
-                        "可用于关联文件系统元数据，不是路径，也不是全局唯一值。"
-                    )
-                self.file_table.setItem(row, col, item)
-            self.file_table.setRowHeight(row, 27)
+                values = [
+                    str(entry.get("kind") or ""),
+                    str(entry.get("name") or ""),
+                    size,
+                    str(entry.get("modified") or "—"),
+                    str(entry.get("created") or "未知"),
+                    str(entry.get("attributes") or "—"),
+                    id_text,
+                ]
+                for col, value in enumerate(values):
+                    item = QTableWidgetItem(value)
+                    if col == 1:
+                        item.setData(USER_ROLE, entry)
+                        if entry.get("is_link"):
+                            icon_kind = QStyle.StandardPixmap.SP_FileLinkIcon
+                            icon_tip = "链接 / 重解析点；为安全起见不会跟随"
+                        elif entry.get("is_dir"):
+                            icon_kind = QStyle.StandardPixmap.SP_DirIcon
+                            icon_tip = "文件夹；双击进入"
+                        elif entry.get("is_file"):
+                            icon_kind = QStyle.StandardPixmap.SP_FileIcon
+                            icon_tip = "文件；双击调用 Windows 默认关联程序"
+                        else:
+                            icon_kind = QStyle.StandardPixmap.SP_MessageBoxWarning
+                            icon_tip = "未知类型项目"
+                        item.setIcon(self.style().standardIcon(icon_kind))
+                        item.setToolTip(icon_tip)
+                    elif col == 6 and identifier is not None:
+                        item.setToolTip(
+                            "文件系统内部标识。Windows 文件 ID 或 HFS+ / HFSX CNID；"
+                            "可用于关联文件系统元数据，不是路径，也不是全局唯一值。"
+                        )
+                    self.file_table.setItem(row, col, item)
+                self.file_table.setRowHeight(row, 27)
+        finally:
+            self.file_table.blockSignals(signals_were_blocked)
+            self.file_table.setUpdatesEnabled(True)
         if entries:
             self.file_table.selectRow(0)
+            self._browser_item_selected(0, 1, -1, -1)
         else:
+            self.file_open_button.setEnabled(False)
+            self.file_preview_button.setEnabled(False)
             self.file_preview.setPlainText("当前目录为空，或 Catalog 中没有可显示的直接子项目。")
 
     def _browser_item_selected(self, row, column, previous_row, previous_column):
@@ -1327,6 +1507,140 @@ class MainWindow(QMainWindow):
         if entry.get("is_link"):
             details.append("安全限制：不会跟随符号链接或 Windows 重解析点。")
         self.file_preview.setPlainText("\n".join(details))
+
+    def _selected_browser_entries(self):
+        rows = sorted({index.row() for index in self.file_table.selectionModel().selectedRows()})
+        if not rows and self.file_table.currentRow() >= 0:
+            rows = [self.file_table.currentRow()]
+        entries = []
+        for row in rows:
+            item = self.file_table.item(row, 1)
+            entry = item.data(USER_ROLE) if item is not None else None
+            if isinstance(entry, dict):
+                entries.append(entry)
+        return entries
+
+    def _show_file_context_menu(self, position):
+        clicked = self.file_table.itemAt(position)
+        if clicked is not None and not clicked.isSelected():
+            self.file_table.clearSelection()
+            self.file_table.selectRow(clicked.row())
+        entries = self._selected_browser_entries()
+        menu = QMenu(self)
+        menu.addAction(self.copy_files_action)
+        menu.addAction(self.paste_files_action)
+        menu.addAction(self.copy_path_action)
+        menu.addSeparator()
+        menu.addAction(self.delete_files_action)
+        menu.addSeparator()
+        open_action = menu.addAction("用系统程序打开")
+        preview_action = menu.addAction("文本预览")
+        self.copy_files_action.setEnabled(bool(entries) and self._browser_kind == "windows")
+        self.paste_files_action.setEnabled(self._browser_kind == "windows")
+        self.delete_files_action.setEnabled(bool(entries) and self._browser_kind == "windows")
+        self.copy_path_action.setEnabled(bool(entries))
+        selected = entries[0] if len(entries) == 1 else None
+        open_action.setEnabled(bool(selected and selected.get("is_file") and not selected.get("is_link")))
+        preview_action.setEnabled(bool(
+            selected and selected.get("is_file") and not selected.get("is_link")
+            and self._browser_kind == "windows"
+        ))
+        open_action.triggered.connect(
+            lambda: self._browser_item_activated(self.file_table.currentRow(), 1)
+        )
+        preview_action.triggered.connect(self._preview_selected_file)
+        menu.exec(self.file_table.viewport().mapToGlobal(position))
+
+    def _copy_selected_paths(self):
+        entries = self._selected_browser_entries()
+        if not entries:
+            return
+        paths = [str(entry.get("path") or "") for entry in entries if entry.get("path")]
+        QApplication.clipboard().setText("\n".join(paths))
+        self.statusBar().showMessage(f"已复制 {len(paths)} 个路径。")
+
+    def _copy_selected_files(self):
+        if self._browser_kind != "windows":
+            self.statusBar().showMessage("只有已挂载的 Windows 分区支持文件复制。")
+            return
+        entries = self._selected_browser_entries()
+        paths = [str(entry.get("path") or "") for entry in entries if entry.get("path")]
+        if not paths:
+            self.statusBar().showMessage("请先选择要复制的文件或文件夹。")
+            return
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(path) for path in paths])
+        QApplication.clipboard().setMimeData(mime)
+        self.statusBar().showMessage(f"已复制 {len(paths)} 个项目，可在目标文件夹按 Ctrl+V 粘贴。")
+
+    def _paste_files(self):
+        if self._browser_kind != "windows" or not self._browser_root:
+            self.statusBar().showMessage("粘贴仅适用于已挂载的 Windows 分区。")
+            return
+        mime = QApplication.clipboard().mimeData()
+        sources = [url.toLocalFile() for url in mime.urls() if url.isLocalFile()]
+        if not sources:
+            self.statusBar().showMessage("剪贴板中没有可粘贴的本地文件。")
+            return
+        result = copy_paths_to_directory(sources, self._browser_path, self._browser_root)
+        self._directory_cache.clear()
+        if result.get("copied"):
+            self.statusBar().showMessage(f"已粘贴 {len(result['copied'])} 个项目。")
+        details = []
+        if result.get("skipped"):
+            details.append("未复制：\n" + "\n".join(result["skipped"][:20]))
+        if result.get("errors"):
+            details.append("复制失败：\n" + "\n".join(result["errors"][:20]))
+        if details:
+            QMessageBox.warning(self, "粘贴结果", "\n\n".join(details))
+        if self._browser_search_active:
+            self._search_windows_volume()
+        else:
+            self._navigate_windows_directory(self._browser_path, add_history=False)
+
+    def _delete_selected_files(self):
+        if self._browser_kind != "windows" or not self._browser_root:
+            self.statusBar().showMessage("删除仅适用于已挂载的 Windows 分区。")
+            return
+        entries = self._selected_browser_entries()
+        paths = [str(entry.get("path") or "") for entry in entries if entry.get("path")]
+        if not paths:
+            self.statusBar().showMessage("请先选择要删除的文件或文件夹。")
+            return
+        answer = QMessageBox.question(
+            self,
+            "确认移至回收站",
+            f"确定将选中的 {len(paths)} 个项目移至 Windows 回收站吗？\n\n"
+            "项目不会被直接永久删除；分区根目录、链接和重解析点会被拒绝。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        moved = []
+        errors = []
+        for path in paths:
+            valid, reason = validate_file_delete_target(path, self._browser_root)
+            if not valid:
+                errors.append(f"{path}：{reason}")
+                continue
+            try:
+                if QFile.moveToTrash(path):
+                    moved.append(path)
+                else:
+                    errors.append(f"{path}：Windows 未能将项目移至回收站。")
+            except Exception as exc:
+                errors.append(f"{path}：{exc}")
+        self._directory_cache.clear()
+        if moved:
+            self.statusBar().showMessage(f"已将 {len(moved)} 个项目移至回收站。")
+        if errors:
+            QMessageBox.warning(self, "删除结果", "\n".join(errors[:20]))
+        if self._browser_search_active:
+            self._search_windows_volume()
+        else:
+            self._navigate_windows_directory(self._browser_path, add_history=False)
 
     def _browser_item_activated(self, row, column):
         item = self.file_table.item(row, 1)
@@ -1463,6 +1777,10 @@ class MainWindow(QMainWindow):
 
     def _browser_refresh(self):
         if self._browser_kind == "windows":
+            if self._browser_search_active:
+                self._search_windows_volume()
+                return
+            self._directory_cache.pop(os.path.normcase(os.path.abspath(self._browser_path)), None)
             self._navigate_windows_directory(self._browser_path, add_history=False)
         elif self._browser_kind == "hfs":
             self._navigate_hfs_directory(self._browser_path, add_history=False)
@@ -1601,7 +1919,14 @@ class MainWindow(QMainWindow):
 
 
     def closeEvent(self, event):
-        workers = list(self._read_workers.values()) + list(self._browser_workers.values())
+        for worker in self._search_workers.values():
+            if worker is not None and worker.isRunning():
+                worker.requestInterruption()
+        workers = (
+            list(self._read_workers.values())
+            + list(self._browser_workers.values())
+            + list(self._search_workers.values())
+        )
         if self._discovery_thread is not None:
             workers.append(self._discovery_thread)
         for worker in workers:

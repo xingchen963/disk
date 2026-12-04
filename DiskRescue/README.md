@@ -7,12 +7,14 @@ DiskRescue is an early-stage Windows disk diagnostics and data-rescue project.
 - Partition-map colors keep their capacity meaning; separators and drive labels are adjusted for contrast.
 
 ## File browsing
-- Mounted Windows volumes with a drive letter can be browsed one directory at a time in read-only mode. Folder double-click navigates; Back, Up, Refresh, and path entry are available.
-- Directory listings do not follow symbolic links or Windows reparse points and are constrained to the selected partition root.
+- Mounted Windows volumes with a drive letter can be browsed one directory at a time. Folder double-click navigates; Back, Up, Refresh, path entry, and recursive filename search across the selected volume are available.
+- Directory reads use a single metadata query per entry where possible, cache recently visited folders, and run in background workers. Full-volume search is cancellable and bounded (200,000 entries scanned / 5,000 matches by default).
+- The Windows file browser supports clipboard copy/paste and moving selected files or folders to the Windows Recycle Bin. Paste never overwrites an existing item; links/reparse points and the selected volume root are protected. These actions are only enabled for mounted Windows volumes.
+- Directory listings and recursive searches do not follow symbolic links or Windows reparse points and are constrained to the selected partition root.
 - Double-clicking a mounted-volume file opens it with the Windows default file association; the “文本预览” button retains a bounded 128 KiB read-only preview.
 - Executables, scripts, installers, registry files, shortcuts, and similar formats require explicit confirmation before the default handler is launched.
 - The file list shows modification time followed by creation time. Windows uses the native birth/creation timestamp; HFS+ / HFSX uses Catalog createDate. Missing values are shown as unknown.
-- HFS+ / HFSX directories can be navigated from the already-read Catalog B-tree. File names, CNIDs, and logical sizes are shown; file contents are not yet readable because Data Fork extent mapping is not implemented.
+- HFS+ / HFSX directories can be navigated from the already-read Catalog B-tree. File names, CNIDs, and logical sizes are shown; file contents are not yet readable because Data Fork extent mapping is not implemented. Search and write actions remain disabled for these unmounted volumes.
 - Unmounted, encrypted, unsupported, or inaccessible partitions are not mounted or modified automatically. The browser reports why they cannot be opened.
 
 ## File browser presentation and identifiers
@@ -69,7 +71,7 @@ pyinstaller --noconfirm --clean --windowed --uac-admin --name DiskRescue main.py
 ```
 
 ## Safety rules
-1. Disk inventory, partition-table parsing, and file-system signature detection are read-only. They do not format, repartition, repair, or write to disks.
+1. Disk inventory, partition-table parsing, raw-sector inspection, and file-system metadata parsing are read-only. The separate Windows file-browser copy/paste operations write ordinary files only to the selected mounted volume; delete moves items to the Recycle Bin after confirmation. Raw sectors and partition tables are never written.
 2. Do not run destructive tests on a disk containing data you need.
 3. If a disk clicks, disconnects, freezes the system, or becomes extremely slow, stop repeated scans.
 4. For an unstable disk, image/clone it first with a recovery-oriented tool or consult a professional lab.

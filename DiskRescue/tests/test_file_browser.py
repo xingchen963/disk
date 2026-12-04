@@ -4,11 +4,14 @@ from pathlib import Path
 
 from diskrescue.file_browser import (
     catalog_directory_entries,
+    copy_paths_to_directory,
     format_creation_time,
     is_path_within_root,
     validate_file_open_target,
     list_windows_directory,
     read_text_preview,
+    search_windows_volume,
+    validate_file_delete_target,
     windows_root_for_partition,
 )
 
@@ -121,6 +124,71 @@ class ReadOnlyFileBrowserTests(unittest.TestCase):
             preview = read_text_preview(str(link / "secret.txt"), str(root))
             self.assertIn("重解析点", preview["error"])
 
+
+
+    def test_search_windows_volume_finds_nested_entries_by_name(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / "Library"
+            folder.mkdir()
+            target = folder / "MyPhoto.RAW"
+            target.write_bytes(b"raw")
+            (Path(root) / "notes.txt").write_text("notes", encoding="utf-8")
+
+            result = search_windows_volume(root, "photo")
+            self.assertEqual(result["error"], "")
+            self.assertEqual([Path(item["path"]).name for item in result["entries"]], ["MyPhoto.RAW"])
+            self.assertGreaterEqual(result["scanned"], 2)
+            self.assertFalse(result["truncated"])
+
+    def test_search_respects_scan_and_result_limits(self):
+        with tempfile.TemporaryDirectory() as root:
+            for index in range(5):
+                (Path(root) / f"photo-{index}.jpg").write_bytes(b"x")
+            result = search_windows_volume(root, "photo", max_scanned=2)
+            self.assertTrue(result["truncated"])
+            self.assertLessEqual(result["scanned"], 2)
+
+    def test_delete_target_rejects_volume_root_and_outside_paths(self):
+        with tempfile.TemporaryDirectory() as root:
+            child = Path(root) / "delete.txt"
+            child.write_text("x", encoding="utf-8")
+            self.assertEqual(validate_file_delete_target(str(child), root), (True, ""))
+            ok, message = validate_file_delete_target(root, root)
+            self.assertFalse(ok)
+            self.assertIn("分区根目录", message)
+            ok, message = validate_file_delete_target(str(Path(root).parent), root)
+            self.assertFalse(ok)
+            self.assertIn("超出当前分区", message)
+
+    def test_copy_paths_to_directory_copies_files_and_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as parent:
+            source_dir = Path(parent) / "source"
+            target_dir = Path(parent) / "volume"
+            source_dir.mkdir()
+            target_dir.mkdir()
+            source = source_dir / "photo.jpg"
+            source.write_bytes(b"image-data")
+
+            result = copy_paths_to_directory([str(source)], str(target_dir), str(target_dir))
+            self.assertEqual(len(result["copied"]), 1)
+            self.assertEqual((target_dir / "photo.jpg").read_bytes(), b"image-data")
+
+            result = copy_paths_to_directory([str(source)], str(target_dir), str(target_dir))
+            self.assertFalse(result["copied"])
+            self.assertTrue(result["skipped"])
+            self.assertEqual((target_dir / "photo.jpg").read_bytes(), b"image-data")
+
+    def test_copy_paths_rejects_destination_outside_selected_volume(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = Path(parent) / "volume"
+            outside = Path(parent) / "outside"
+            source = Path(parent) / "source.txt"
+            root.mkdir()
+            outside.mkdir()
+            source.write_text("x", encoding="utf-8")
+            result = copy_paths_to_directory([str(source)], str(outside), str(root))
+            self.assertFalse(result["copied"])
+            self.assertTrue(result["errors"])
 
 
 if __name__ == "__main__":
