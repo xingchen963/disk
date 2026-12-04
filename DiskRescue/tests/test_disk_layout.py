@@ -4,6 +4,7 @@ import uuid
 
 from diskrescue.disk_layout import (
     _describe_pnp_veto,
+    _get_immediate_parent_devnode,
     _detect_filesystem,
     _parse_apm,
     _parse_gpt,
@@ -159,6 +160,54 @@ class SafeEjectDiagnosticTests(unittest.TestCase):
     def test_unknown_veto_type_is_reported_without_guessing(self):
         message = _describe_pnp_veto(999, "")
         self.assertIn("未知的 PnP 拒绝类型", message)
+
+
+    def test_eject_uses_immediate_parent_without_capability_filter(self):
+        import ctypes
+        from ctypes import wintypes
+        from types import SimpleNamespace
+
+        class FakeFunction:
+            def __init__(self, callback):
+                self.callback = callback
+                self.argtypes = None
+                self.restype = None
+
+            def __call__(self, *args):
+                return self.callback(*args)
+
+        def get_parent(parent_ptr, devinst, flags):
+            ctypes.cast(parent_ptr, ctypes.POINTER(wintypes.ULONG))[0] = 77
+            return 0
+
+        def get_device_id(devinst, buffer, length, flags):
+            value = ctypes.create_unicode_buffer(r"USB\\VID_0930&PID_6545\\ABC123")
+            ctypes.memmove(buffer, value, ctypes.sizeof(value))
+            return 0
+
+        cfgmgr = SimpleNamespace(
+            CM_Get_Parent=FakeFunction(get_parent),
+            CM_Get_Device_IDW=FakeFunction(get_device_id),
+        )
+        result = _get_immediate_parent_devnode(cfgmgr, 42)
+        self.assertEqual(result, (77, r"USB\\VID_0930&PID_6545\\ABC123"))
+
+    def test_eject_parent_lookup_failure_is_reported(self):
+        from types import SimpleNamespace
+
+        class FakeFunction:
+            def __init__(self, callback):
+                self.callback = callback
+                self.argtypes = None
+                self.restype = None
+
+            def __call__(self, *args):
+                return self.callback(*args)
+
+        cfgmgr = SimpleNamespace(
+            CM_Get_Parent=FakeFunction(lambda *args: 5),
+        )
+        self.assertIsNone(_get_immediate_parent_devnode(cfgmgr, 42))
 
 
 if __name__ == "__main__":
