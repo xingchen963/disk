@@ -181,7 +181,7 @@ class SafeEjectDiagnosticTests(unittest.TestCase):
             return 0
 
         def get_device_id(devinst, buffer, length, flags):
-            value = ctypes.create_unicode_buffer(r"USB\\VID_0930&PID_6545\\ABC123")
+            value = ctypes.create_unicode_buffer(r"USB\VID_0930&PID_6545\ABC123")
             ctypes.memmove(buffer, value, ctypes.sizeof(value))
             return 0
 
@@ -190,7 +190,7 @@ class SafeEjectDiagnosticTests(unittest.TestCase):
             CM_Get_Device_IDW=FakeFunction(get_device_id),
         )
         result = _get_immediate_parent_devnode(cfgmgr, 42)
-        self.assertEqual(result, (77, r"USB\\VID_0930&PID_6545\\ABC123"))
+        self.assertEqual(result, (77, r"USB\VID_0930&PID_6545\ABC123"))
 
     def test_eject_parent_lookup_failure_is_reported(self):
         from types import SimpleNamespace
