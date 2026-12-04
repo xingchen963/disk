@@ -186,6 +186,13 @@ class MainWindowConstructionTests(unittest.TestCase):
             self.assertTrue(hasattr(window, "file_up_button"))
             self.assertTrue(hasattr(window, "file_refresh_button"))
             self.assertTrue(hasattr(window, "file_path_edit"))
+            self.assertTrue(hasattr(window, "file_search_progress"))
+            self.assertTrue(hasattr(window, "file_search_cancel_button"))
+            self.assertTrue(hasattr(window, "file_search_button"))
+            self.assertEqual(
+                window.device_list.contextMenuPolicy(),
+                Qt.ContextMenuPolicy.CustomContextMenu,
+            )
             self.assertTrue(window.file_preview.isReadOnly())
             self.assertEqual(window.file_vertical_splitter.count(), 2)
         finally:

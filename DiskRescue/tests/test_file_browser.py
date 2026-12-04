@@ -1,11 +1,15 @@
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from diskrescue.file_browser import (
     catalog_directory_entries,
     copy_paths_to_directory,
     format_creation_time,
+    DEFAULT_SEARCH_RESULT_LIMIT,
+    DEFAULT_SEARCH_SCAN_LIMIT,
+    DEFAULT_SEARCH_TIME_LIMIT_SECONDS,
     is_path_within_root,
     validate_file_open_target,
     list_windows_directory,
@@ -189,6 +193,31 @@ class ReadOnlyFileBrowserTests(unittest.TestCase):
             result = copy_paths_to_directory([str(source)], str(outside), str(root))
             self.assertFalse(result["copied"])
             self.assertTrue(result["errors"])
+
+
+    def test_search_is_cancellable(self):
+        with tempfile.TemporaryDirectory() as root:
+            for index in range(10):
+                (Path(root) / f"item-{index}.txt").write_text("x", encoding="utf-8")
+            result = search_windows_volume(root, "item", cancel_check=lambda: True)
+            self.assertTrue(result["cancelled"])
+            self.assertEqual(result["scanned"], 0)
+
+    def test_search_stats_only_matching_files_not_every_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            for index in range(30):
+                (Path(root) / f"unmatched-{index}.txt").write_text("x", encoding="utf-8")
+            (Path(root) / "wanted-photo.raw").write_bytes(b"x")
+            from diskrescue.file_browser import _windows_entry_metadata
+            with patch("diskrescue.file_browser._windows_entry_metadata", wraps=_windows_entry_metadata) as metadata:
+                result = search_windows_volume(root, "wanted-photo")
+            self.assertEqual([Path(item["path"]).name for item in result["entries"]], ["wanted-photo.raw"])
+            self.assertEqual(metadata.call_count, 1)
+
+    def test_search_defaults_are_bounded_for_interactive_use(self):
+        self.assertEqual(DEFAULT_SEARCH_SCAN_LIMIT, 30_000)
+        self.assertEqual(DEFAULT_SEARCH_RESULT_LIMIT, 500)
+        self.assertEqual(DEFAULT_SEARCH_TIME_LIMIT_SECONDS, 20.0)
 
 
 if __name__ == "__main__":

@@ -97,6 +97,76 @@ def list_windows_disks() -> list[dict[str, Any]]:
         return sorted(normalized, key=lambda item: item["Number"])
 
 
+def safe_eject_windows_disk(disk_number: int) -> tuple[bool, str]:
+    """Request a Windows PnP safe-removal operation for one physical disk."""
+    if os.name != "nt":
+        return False, "安全弹出仅支持 Windows。"
+    try:
+        number = int(disk_number)
+    except (TypeError, ValueError):
+        return False, "物理磁盘编号无效。"
+    if number < 0:
+        return False, "物理磁盘编号无效。"
+
+    command = (
+        f"$disk = Get-CimInstance Win32_DiskDrive -Filter 'Index = {number}'; "
+        "if ($null -eq $disk -or [string]::IsNullOrWhiteSpace($disk.PNPDeviceID)) "
+        "{ throw 'Windows 未能取得该磁盘的 PnP 设备实例 ID。' }; "
+        "[pscustomobject]@{ PNPDeviceID = [string]$disk.PNPDeviceID } "
+        "| ConvertTo-Json -Compress"
+    )
+    try:
+        rows = _run_powershell_json(command, timeout=15)
+    except Exception as exc:
+        return False, f"无法查询磁盘设备实例：{exc}"
+    if not rows or not rows[0].get("PNPDeviceID"):
+        return False, "Windows 没有返回该磁盘的 PnP 设备实例 ID。"
+
+    instance_id = str(rows[0]["PNPDeviceID"]).strip()
+    try:
+        cfgmgr = ctypes.WinDLL("cfgmgr32", use_last_error=True)
+        devinst = wintypes.ULONG()
+        locate = cfgmgr.CM_Locate_DevNodeW
+        locate.argtypes = [
+            ctypes.POINTER(wintypes.ULONG),
+            wintypes.LPWSTR,
+            wintypes.ULONG,
+        ]
+        locate.restype = wintypes.ULONG
+        result = int(locate(ctypes.byref(devinst), instance_id, 0))
+        if result != 0:
+            return False, f"Windows 无法定位设备节点（错误码 0x{result:08X}）。"
+
+        request = cfgmgr.CM_Request_Device_EjectW
+        request.argtypes = [
+            wintypes.ULONG,
+            ctypes.POINTER(ctypes.c_int),
+            wintypes.LPWSTR,
+            wintypes.ULONG,
+            wintypes.ULONG,
+        ]
+        request.restype = wintypes.ULONG
+        veto_type = ctypes.c_int(0)
+        veto_name = ctypes.create_unicode_buffer(260)
+        result = int(
+            request(
+                devinst,
+                ctypes.byref(veto_type),
+                veto_name,
+                len(veto_name),
+                0,
+            )
+        )
+        if result == 0:
+            return True, "Windows 已接受安全弹出请求，可以移除该设备。"
+        detail = f"；占用方：{veto_name.value}" if veto_name.value else ""
+        if result == 0x00000017:
+            return False, f"设备仍在使用，Windows 拒绝弹出{detail}"
+        return False, f"Windows 安全弹出失败（错误码 0x{result:08X}）{detail}"
+    except (AttributeError, OSError, TypeError, ValueError) as exc:
+        return False, f"调用 Windows 设备管理接口失败：{exc}"
+
+
 def _normal(value: Any) -> str:
     return "".join(ch for ch in str(value or "").upper() if ch.isalnum())
 

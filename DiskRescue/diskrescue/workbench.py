@@ -40,9 +40,13 @@ from PySide6.QtWidgets import (
 )
 
 from .main_window import DeviceReadWorker, DiscoveryWorker, PartitionMap, human_bytes, percent
-from .smartctl import Device
+from .disk_layout import safe_eject_windows_disk
+from .smartctl import Device, can_safely_eject_device
 from .smart_report import build_smart_report
 from .file_browser import (
+    DEFAULT_SEARCH_RESULT_LIMIT,
+    DEFAULT_SEARCH_SCAN_LIMIT,
+    DEFAULT_SEARCH_TIME_LIMIT_SECONDS,
     catalog_directory_entries,
     copy_paths_to_directory,
     list_windows_directory,
@@ -82,13 +86,35 @@ class DirectorySearchWorker(QThread):
         self.query = query
 
     def run(self):
-        result = search_windows_volume(
-            self.root_path,
-            self.query,
-            cancel_check=self.isInterruptionRequested,
-            progress_callback=self.progress.emit,
-        )
+        try:
+            result = search_windows_volume(
+                self.root_path,
+                self.query,
+                cancel_check=self.isInterruptionRequested,
+                progress_callback=self.progress.emit,
+            )
+        except Exception as exc:
+            result = {
+                "entries": [],
+                "scanned": 0,
+                "truncated": False,
+                "cancelled": self.isInterruptionRequested(),
+                "warnings": [],
+                "error": f"搜索失败：{exc}",
+            }
         self.completed.emit(self.token, result)
+
+
+class SafeEjectWorker(QThread):
+    completed = Signal(int, bool, str)
+
+    def __init__(self, disk_number: int, parent=None):
+        super().__init__(parent)
+        self.disk_number = int(disk_number)
+
+    def run(self):
+        success, message = safe_eject_windows_disk(self.disk_number)
+        self.completed.emit(self.disk_number, success, message)
 
 
 class MainWindow(QMainWindow):
@@ -96,7 +122,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("DiskRescue — 硬盘检测与数据救援 | 工作台 R12")
+        self.setWindowTitle("DiskRescue — 硬盘检测与数据救援 | 工作台 R13")
         self.resize(1440, 920)
         self.setMinimumSize(1100, 720)
 
@@ -125,6 +151,8 @@ class MainWindow(QMainWindow):
         self._search_workers: dict[int, DirectorySearchWorker] = {}
         self._directory_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._browser_search_active = False
+        self._eject_worker: SafeEjectWorker | None = None
+        self._pending_disk_rescan = False
 
         self._build_menus_and_toolbar()
         self._build_workbench()
@@ -155,7 +183,7 @@ class MainWindow(QMainWindow):
         self.scan_action.triggered.connect(self.scan)
         self.toolbar.addAction(self.scan_action)
         self.toolbar.addSeparator()
-        self.toolbar.addWidget(QLabel("  只读模式：不会向源磁盘写入数据  "))
+        self.toolbar.addWidget(QLabel("  原始扇区 / 分区表只读 · 文件操作仅作用于已挂载卷  "))
 
     def _build_workbench(self):
         central = QWidget()
@@ -191,6 +219,8 @@ class MainWindow(QMainWindow):
         self.device_list.setIndentation(18)
         self.device_list.currentItemChanged.connect(self._tree_selection_changed)
         self.device_list.itemDoubleClicked.connect(self._tree_item_double_clicked)
+        self.device_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.device_list.customContextMenuRequested.connect(self._show_disk_context_menu)
         left_layout.addWidget(self.device_list)
         left_panel.setMinimumWidth(255)
         left_panel.setMaximumWidth(360)
@@ -367,6 +397,25 @@ class MainWindow(QMainWindow):
         search_row.addWidget(self.file_search_button)
         search_row.addWidget(self.file_search_clear_button)
         layout.addLayout(search_row)
+
+        search_progress_row = QHBoxLayout()
+        self.file_search_progress = QProgressBar()
+        self.file_search_progress.setObjectName("fileSearchProgress")
+        self.file_search_progress.setTextVisible(False)
+        self.file_search_progress.setRange(0, 1)
+        self.file_search_progress.setValue(0)
+        self.file_search_progress.setVisible(False)
+        self.file_search_progress_label = QLabel("搜索尚未开始")
+        self.file_search_progress_label.setObjectName("subtleText")
+        self.file_search_progress_label.setMinimumWidth(190)
+        self.file_search_cancel_button = QPushButton("取消搜索")
+        self.file_search_cancel_button.clicked.connect(self._cancel_file_search)
+        self.file_search_cancel_button.setEnabled(False)
+        self.file_search_cancel_button.setVisible(False)
+        search_progress_row.addWidget(self.file_search_progress, 1)
+        search_progress_row.addWidget(self.file_search_progress_label)
+        search_progress_row.addWidget(self.file_search_cancel_button)
+        layout.addLayout(search_progress_row)
 
         self.file_id_hint = QLabel(
             "图标区分文件类型。文件 ID / CNID 是文件系统内部编号，用于关联对象与元数据；不是路径，也不是全局唯一编号。"
@@ -663,7 +712,8 @@ class MainWindow(QMainWindow):
 
     def _show_safety_help(self):
         self.statusBar().showMessage(
-            "安全模式：只读枚举、分区解析和文件系统元数据检查；不执行格式化、修复或写盘操作。",
+            "原始扇区、分区表和文件系统元数据始终只读；已挂载 Windows 卷的文件复制/粘贴会写入文件，"
+            "移至回收站前会要求确认。不会格式化、修复或改写分区结构。",
             8000,
         )
 
@@ -742,6 +792,86 @@ class MainWindow(QMainWindow):
         self.device_list.blockSignals(False)
         self.selection_changed(0)
 
+
+    def _show_disk_context_menu(self, position):
+        item = self.device_list.itemAt(position)
+        if item is None:
+            return
+        data = item.data(0, USER_ROLE)
+        if not data or data[0] != "disk":
+            return
+        disk_index = int(data[1])
+        if disk_index < 0 or disk_index >= len(self.devices):
+            return
+        self.device_list.setCurrentItem(item)
+        device = self.devices[disk_index]
+        menu = QMenu(self)
+        eject_action = menu.addAction("安全弹出设备")
+        allowed, reason = can_safely_eject_device(device)
+        eject_worker_busy = self._eject_worker is not None and self._eject_worker.isRunning()
+        read_worker = self._read_workers.get(disk_index)
+        disk_read_busy = read_worker is not None and read_worker.isRunning()
+        busy = eject_worker_busy or disk_read_busy
+        eject_action.setEnabled(allowed and not busy)
+        eject_action.setToolTip(
+            "磁盘正在读取，暂不能弹出。"
+            if disk_read_busy else
+            reason if not allowed else "请求 Windows 安全移除该 USB / SD / MMC 设备"
+        )
+        refresh_action = menu.addAction("重新读取磁盘")
+        refresh_action.setEnabled(not busy)
+        eject_action.triggered.connect(
+            lambda checked=False, index=disk_index: self._request_safe_eject(index)
+        )
+        refresh_action.triggered.connect(
+            lambda checked=False, index=disk_index: self.selection_changed(index, force_refresh=True)
+        )
+        menu.exec(self.device_list.viewport().mapToGlobal(position))
+
+    def _request_safe_eject(self, disk_index):
+        if disk_index < 0 or disk_index >= len(self.devices):
+            return
+        device = self.devices[disk_index]
+        allowed, reason = can_safely_eject_device(device)
+        if not allowed:
+            QMessageBox.warning(self, "不能弹出此设备", reason)
+            return
+        if self._eject_worker is not None and self._eject_worker.isRunning():
+            self.statusBar().showMessage("另一个设备正在执行安全弹出。")
+            return
+        answer = QMessageBox.warning(
+            self,
+            "安全弹出设备",
+            f"准备安全弹出以下设备：\n{device.model or device.name}\n"
+            f"Windows 磁盘编号：{device.windows_disk_number}\n\n"
+            "请先关闭该磁盘上的文件、资源管理器窗口和正在运行的程序。"
+            "如果 Windows 检测到设备仍被占用，将拒绝弹出。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.statusBar().showMessage(f"正在请求安全弹出：{device.model or device.name}")
+        worker = SafeEjectWorker(int(device.windows_disk_number), self)
+        self._eject_worker = worker
+        worker.completed.connect(self._on_safe_eject_completed)
+        worker.finished.connect(self._on_safe_eject_worker_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_safe_eject_completed(self, disk_number, success, message):
+        self._pending_disk_rescan = bool(success)
+        if success:
+            QMessageBox.information(self, "安全弹出", message)
+        else:
+            QMessageBox.warning(self, "无法弹出设备", message)
+        self.statusBar().showMessage(message, 10000)
+
+    def _on_safe_eject_worker_finished(self):
+        self._eject_worker = None
+        if self._pending_disk_rescan:
+            self._pending_disk_rescan = False
+            QTimer.singleShot(900, self.scan)
 
     def _tree_selection_changed(self, current, previous):
         if self._building_tree or current is None:
@@ -1169,6 +1299,10 @@ class MainWindow(QMainWindow):
         self.file_search_edit.setEnabled(False)
         self.file_search_button.setEnabled(False)
         self.file_search_clear_button.setEnabled(False)
+        self.file_search_progress.setVisible(False)
+        self.file_search_cancel_button.setVisible(False)
+        self.file_search_cancel_button.setEnabled(False)
+        self.file_search_progress_label.setText("搜索尚未开始")
 
     def _configure_file_browser(self, partition, hfs_report=None):
         self._reset_file_browser("正在准备所选分区的只读文件浏览器……")
@@ -1234,6 +1368,10 @@ class MainWindow(QMainWindow):
             if worker.isRunning():
                 worker.requestInterruption()
         self._browser_search_active = False
+        self.file_search_progress.setVisible(False)
+        self.file_search_cancel_button.setVisible(False)
+        self.file_search_cancel_button.setEnabled(False)
+        self.file_search_button.setEnabled(True)
         if self.file_search_edit.text():
             self.file_search_edit.clear()
         if add_history and self._browser_path and target != self._browser_path:
@@ -1282,8 +1420,17 @@ class MainWindow(QMainWindow):
         self._browser_search_active = True
         self.file_table.setRowCount(0)
         self.file_preview.clear()
-        self.file_summary.setText(f"正在整个分区搜索：{query}")
+        self.file_summary.setText(
+            f"正在搜索整个分区：{query}（最多检查 {DEFAULT_SEARCH_SCAN_LIMIT:,} 项，"
+            f"最多显示 {DEFAULT_SEARCH_RESULT_LIMIT:,} 个结果，最长 {DEFAULT_SEARCH_TIME_LIMIT_SECONDS:.0f} 秒）"
+        )
         self.file_search_button.setEnabled(False)
+        self.file_search_cancel_button.setEnabled(True)
+        self.file_search_cancel_button.setVisible(True)
+        self.file_search_progress.setRange(0, 0)
+        self.file_search_progress.setTextVisible(False)
+        self.file_search_progress.setVisible(True)
+        self.file_search_progress_label.setText("准备扫描…")
         worker = DirectorySearchWorker(token, self._browser_root, query, self)
         self._search_workers[token] = worker
         worker.completed.connect(self._on_windows_search_ready)
@@ -1299,30 +1446,53 @@ class MainWindow(QMainWindow):
 
     def _on_search_progress(self, token, scanned):
         if token == self._browser_generation:
+            self.file_search_progress_label.setText(f"已检查 {scanned:,} 项…")
             self.statusBar().showMessage(f"正在搜索整个分区……已检查 {scanned:,} 个项目")
+
+    def _cancel_file_search(self):
+        active = [
+            worker for worker in self._search_workers.values()
+            if worker.isRunning()
+        ]
+        if not active:
+            return
+        for worker in active:
+            worker.requestInterruption()
+        self.file_search_cancel_button.setEnabled(False)
+        self.file_search_progress_label.setText("正在停止搜索…")
+        self.statusBar().showMessage("正在取消搜索，请勿关闭程序。")
 
     def _on_windows_search_ready(self, token, result):
         if token != self._browser_generation or self._browser_kind != "windows":
             return
         self.file_search_button.setEnabled(True)
+        self.file_search_cancel_button.setEnabled(False)
+        self.file_search_cancel_button.setVisible(False)
+        self.file_search_progress.setRange(0, 1)
+        self.file_search_progress.setValue(1)
+        self.file_search_progress.setTextVisible(True)
         if result.get("error"):
             self.file_summary.setText(result["error"])
+            self.file_search_progress.setFormat("搜索失败")
             return
         entries = result.get("entries", [])
         self._render_file_entries(entries)
+        scanned = int(result.get("scanned", 0))
         message = (
             f"搜索“{self.file_search_edit.text().strip()}” · "
-            f"扫描 {result.get('scanned', 0):,} 个项目 · 找到 {len(entries):,} 个匹配项"
+            f"检查 {scanned:,} 项 · 找到 {len(entries):,} 个匹配项"
         )
         if result.get("truncated"):
-            message += " · 达到搜索上限，请缩小关键词"
+            message += " · 已达到扫描或结果上限，请缩小关键词后重试"
         if result.get("cancelled"):
-            message += " · 搜索已取消"
+            message += " · 已取消"
         if result.get("warnings"):
             message += f" · {len(result['warnings']):,} 个目录或项目无法读取"
         if not entries:
             message += " · 没有匹配项"
         self.file_summary.setText(message)
+        self.file_search_progress.setFormat("已取消" if result.get("cancelled") else "完成")
+        self.file_search_progress_label.setText(f"共检查 {scanned:,} 项")
 
     def _on_search_worker_finished(self, token, worker):
         if self._search_workers.get(token) is worker:
@@ -1333,6 +1503,8 @@ class MainWindow(QMainWindow):
             return
         self.file_search_edit.clear()
         self._browser_search_active = False
+        self.file_search_progress.setVisible(False)
+        self.file_search_progress_label.setText("搜索尚未开始")
         self._navigate_windows_directory(self._browser_path, add_history=False)
 
     @staticmethod
@@ -1927,6 +2099,8 @@ class MainWindow(QMainWindow):
             + list(self._browser_workers.values())
             + list(self._search_workers.values())
         )
+        if self._eject_worker is not None:
+            workers.append(self._eject_worker)
         if self._discovery_thread is not None:
             workers.append(self._discovery_thread)
         for worker in workers:

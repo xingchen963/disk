@@ -8,7 +8,8 @@ DiskRescue is an early-stage Windows disk diagnostics and data-rescue project.
 
 ## File browsing
 - Mounted Windows volumes with a drive letter can be browsed one directory at a time. Folder double-click navigates; Back, Up, Refresh, path entry, and recursive filename search across the selected volume are available.
-- Directory reads use a single metadata query per entry where possible, cache recently visited folders, and run in background workers. Full-volume search is cancellable and bounded (200,000 entries scanned / 5,000 matches by default).
+- Directory reads use a single metadata query per entry where possible, cache recently visited folders, and run in background workers. Recursive search compares names before querying file metadata; only directory entries and matches receive full metadata reads. Search runs in a worker, shows an activity bar and live item count, can be cancelled, and is bounded to 30,000 scanned entries / 500 displayed matches / 20 seconds by default.
+- The physical-disk tree has a right-click menu with refresh and safe eject. Safe eject is offered only for USB / SD / MMC devices that Windows does not identify as boot or system disks; Windows Configuration Manager performs the PnP eject request and can refuse it when files or handles remain in use.
 - The Windows file browser supports clipboard copy/paste and moving selected files or folders to the Windows Recycle Bin. Paste never overwrites an existing item; links/reparse points and the selected volume root are protected. These actions are only enabled for mounted Windows volumes.
 - Directory listings and recursive searches do not follow symbolic links or Windows reparse points and are constrained to the selected partition root.
 - Double-clicking a mounted-volume file opens it with the Windows default file association; the “文本预览” button retains a bounded 128 KiB read-only preview.

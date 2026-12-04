@@ -25,6 +25,25 @@ class Device:
     is_read_only: bool = False
     smart_supported: bool = False
     smart_error: str = ""
+    is_boot: bool = True
+    is_system: bool = True
+
+
+def can_safely_eject_device(device: Any) -> tuple[bool, str]:
+    """Only offer safe eject for non-system removable devices with a Windows disk number."""
+    number = getattr(device, "windows_disk_number", None)
+    try:
+        number = int(number)
+    except (TypeError, ValueError):
+        return False, "该设备没有有效的 Windows 物理磁盘编号。"
+    if number < 0:
+        return False, "该设备没有有效的 Windows 物理磁盘编号。"
+    if bool(getattr(device, "is_boot", True)) or bool(getattr(device, "is_system", True)):
+        return False, "系统启动盘或系统所在磁盘禁止弹出。"
+    bus = str(getattr(device, "bus_type", "") or "").strip().upper()
+    if bus not in {"USB", "SD", "MMC"}:
+        return False, "仅允许安全弹出 USB / SD / MMC 移动存储设备。"
+    return True, ""
 
 
 class SmartctlError(RuntimeError):
@@ -204,6 +223,8 @@ def discover_devices() -> list[Device]:
             is_offline=bool(disk.get("IsOffline")),
             is_read_only=bool(disk.get("IsReadOnly")),
             smart_supported=bool(match and match.smart_supported),
+            is_boot=(True if disk.get("IsBoot") is None else bool(disk.get("IsBoot"))),
+            is_system=(True if disk.get("IsSystem") is None else bool(disk.get("IsSystem"))),
             smart_error=(
                 match.smart_error if match else
                 (smart_scan_error or "该物理磁盘未出现在 smartctl 可访问设备列表中；分区信息仍可读取。")

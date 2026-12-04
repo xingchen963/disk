@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import posixpath
 import stat
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,9 @@ from typing import Any
 
 DEFAULT_MAX_ENTRIES = 5000
 DEFAULT_PREVIEW_BYTES = 128 * 1024
+DEFAULT_SEARCH_SCAN_LIMIT = 30_000
+DEFAULT_SEARCH_RESULT_LIMIT = 500
+DEFAULT_SEARCH_TIME_LIMIT_SECONDS = 20.0
 _FILE_ATTRIBUTE_HIDDEN = 0x2
 _FILE_ATTRIBUTE_SYSTEM = 0x4
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
@@ -101,9 +105,13 @@ def validate_file_open_target(path: str, root_path: str) -> tuple[bool, str]:
     return True, ""
 
 
-def _windows_entry_metadata(entry: os.DirEntry) -> dict[str, Any]:
+def _windows_entry_metadata(
+    entry: os.DirEntry,
+    info: os.stat_result | None = None,
+) -> dict[str, Any]:
     """Build one listing row from a single DirEntry.stat call where possible."""
-    info = entry.stat(follow_symlinks=False)
+    if info is None:
+        info = entry.stat(follow_symlinks=False)
     attributes = getattr(info, "st_file_attributes", 0)
     is_link = bool(stat.S_ISLNK(info.st_mode) or attributes & _FILE_ATTRIBUTE_REPARSE_POINT)
     is_dir = bool(not is_link and stat.S_ISDIR(info.st_mode))
@@ -208,12 +216,13 @@ def list_windows_directory(
 def search_windows_volume(
     root_path: str,
     query: str,
-    max_scanned: int = 200_000,
-    max_results: int = 5_000,
+    max_scanned: int = DEFAULT_SEARCH_SCAN_LIMIT,
+    max_results: int = DEFAULT_SEARCH_RESULT_LIMIT,
     cancel_check=None,
     progress_callback=None,
+    max_seconds: float = DEFAULT_SEARCH_TIME_LIMIT_SECONDS,
 ) -> dict[str, Any]:
-    """Recursively search names on one mounted volume without following reparse points."""
+    """Search names recursively, statting only directories and matching entries."""
     needle = str(query or "").strip().casefold()
     if not needle:
         return {"entries": [], "scanned": 0, "truncated": False, "cancelled": False,
@@ -233,6 +242,7 @@ def search_windows_volume(
     scanned = 0
     truncated = False
     cancelled = False
+    started_at = time.monotonic()
 
     while pending:
         if cancel_check is not None and cancel_check():
@@ -245,27 +255,44 @@ def search_windows_volume(
                     if cancel_check is not None and cancel_check():
                         cancelled = True
                         break
+                    if time.monotonic() - started_at >= max(0.1, float(max_seconds)):
+                        truncated = True
+                        break
                     if scanned >= max_scanned or len(entries) >= max_results:
                         truncated = True
                         break
                     scanned += 1
+
                     try:
-                        item = _windows_entry_metadata(child)
+                        if child.is_symlink():
+                            continue
+                        is_dir = child.is_dir(follow_symlinks=False)
+                        info = None
+                        if is_dir:
+                            # Stat directories only: on Windows this detects junctions
+                            # and other reparse points before adding them to the queue.
+                            info = child.stat(follow_symlinks=False)
+                            attrs = getattr(info, "st_file_attributes", 0)
+                            if attrs & _FILE_ATTRIBUTE_REPARSE_POINT:
+                                is_dir = False
+                                continue
+                        if needle in child.name.casefold():
+                            item = _windows_entry_metadata(child, info=info)
+                            if not item.get("is_link"):
+                                entries.append(item)
+                        if is_dir:
+                            pending.append(child.path)
                     except OSError as exc:
-                        warnings.append(f"{child.path}：{exc}")
-                        continue
+                        if len(warnings) < 50:
+                            warnings.append(f"{child.path}：{exc}")
 
-                    if item["is_dir"]:
-                        pending.append(item["path"])
-                    if needle in item["name"].casefold():
-                        entries.append(item)
-
-                    if progress_callback is not None and scanned % 1000 == 0:
+                    if progress_callback is not None and scanned % 250 == 0:
                         progress_callback(scanned)
                 if cancelled or truncated:
                     break
         except OSError as exc:
-            warnings.append(f"{directory}：{exc}")
+            if len(warnings) < 50:
+                warnings.append(f"{directory}：{exc}")
 
     if pending and not cancelled:
         truncated = True

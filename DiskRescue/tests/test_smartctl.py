@@ -3,7 +3,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from diskrescue.smartctl import Device, read_smart, summarize
+from diskrescue.smartctl import Device, can_safely_eject_device, read_smart, summarize
 
 
 class SmartctlImportAndSummaryTests(unittest.TestCase):
@@ -82,6 +82,38 @@ class SmartctlImportAndSummaryTests(unittest.TestCase):
         self.assertEqual(len(devices), 3)
         self.assertEqual([item.windows_disk_number for item in devices], [0, 1, 2])
         self.assertTrue(all(item.name != "/dev/sdc" for item in devices))
+
+
+    def test_safe_eject_only_allows_non_system_removable_disks(self):
+        usb = Device(
+            name="PhysicalDrive2", windows_disk_number=2, bus_type="USB",
+            is_boot=False, is_system=False,
+        )
+        allowed, reason = can_safely_eject_device(usb)
+        self.assertTrue(allowed)
+        self.assertEqual(reason, "")
+
+        boot_usb = Device(
+            name="PhysicalDrive0", windows_disk_number=0, bus_type="USB",
+            is_boot=True, is_system=True,
+        )
+        allowed, reason = can_safely_eject_device(boot_usb)
+        self.assertFalse(allowed)
+        self.assertIn("系统", reason)
+
+        internal = Device(
+            name="PhysicalDrive1", windows_disk_number=1, bus_type="NVMe",
+            is_boot=False, is_system=False,
+        )
+        allowed, reason = can_safely_eject_device(internal)
+        self.assertFalse(allowed)
+        self.assertIn("USB", reason)
+
+    def test_safe_eject_fails_closed_when_boot_status_is_unknown(self):
+        usb = Device(name="PhysicalDrive2", windows_disk_number=2, bus_type="USB")
+        allowed, reason = can_safely_eject_device(usb)
+        self.assertFalse(allowed)
+        self.assertIn("系统", reason)
 
 if __name__ == "__main__":
     unittest.main()
