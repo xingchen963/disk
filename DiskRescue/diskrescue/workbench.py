@@ -299,12 +299,16 @@ class MainWindow(QMainWindow):
             return
 
         known_keys = {device_identity_key(device) for device in self.devices}
-        self._device_inventory_thread = DeviceInventoryWorker(known_keys, self)
-        self._device_inventory_thread.inventory_ready.connect(self._on_device_inventory_ready)
-        self._device_inventory_thread.failed.connect(self._on_device_inventory_failed)
-        self._device_inventory_thread.finished.connect(self._on_device_inventory_finished)
-        self._device_inventory_thread.finished.connect(self._device_inventory_thread.deleteLater)
-        self._device_inventory_thread.start()
+        worker = DeviceInventoryWorker(known_keys, self)
+        self._device_inventory_thread = worker
+        self.device_list.setEnabled(False)
+        worker.inventory_ready.connect(self._on_device_inventory_ready)
+        worker.failed.connect(self._on_device_inventory_failed)
+        worker.finished.connect(
+            lambda worker_ref=worker: self._on_device_inventory_finished(worker_ref)
+        )
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
 
     def _on_device_inventory_ready(self, inventory_rows, added_devices):
         old_devices = list(self.devices)
@@ -317,6 +321,16 @@ class MainWindow(QMainWindow):
             and 0 <= self.current_device_index < len(old_devices)
             else None
         )
+        selected_partition_index = None
+        current_tree_item = self.device_list.currentItem()
+        if current_tree_item is not None:
+            current_tree_data = current_tree_item.data(0, USER_ROLE)
+            if (
+                current_tree_data
+                and current_tree_data[0] == "partition"
+                and self.current_device_index == current_tree_data[1]
+            ):
+                selected_partition_index = int(current_tree_data[2])
 
         old_by_key = {
             device_identity_key(device): (index, device)
@@ -428,7 +442,14 @@ class MainWindow(QMainWindow):
         if selection_preserved:
             self.current_device_index = selected_index
             self.device_list.blockSignals(True)
-            self.device_list.setCurrentItem(new_items[selected_index])
+            selected_root = new_items[selected_index]
+            if (
+                selected_partition_index is not None
+                and selected_partition_index < selected_root.childCount()
+            ):
+                self.device_list.setCurrentItem(selected_root.child(selected_partition_index))
+            else:
+                self.device_list.setCurrentItem(selected_root)
             self.device_list.blockSignals(False)
             # Intentionally do not call selection_changed: the selected disk has
             # not changed, so no SMART, partition or file-system read is needed.
@@ -465,8 +486,11 @@ class MainWindow(QMainWindow):
     def _on_device_inventory_failed(self, message):
         self.statusBar().showMessage(f"设备清单增量更新失败：{message}", 10000)
 
-    def _on_device_inventory_finished(self):
-        self._device_inventory_thread = None
+    def _on_device_inventory_finished(self, worker):
+        if self._device_inventory_thread is worker:
+            self._device_inventory_thread = None
+        if not self._closing:
+            self.device_list.setEnabled(True)
         if self._device_change_pending and not self._closing:
             QTimer.singleShot(150, self._run_pending_device_change_scan)
 
