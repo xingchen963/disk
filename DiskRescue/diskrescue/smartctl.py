@@ -27,6 +27,8 @@ class Device:
     smart_error: str = ""
     is_boot: bool = True
     is_system: bool = True
+    unique_id: str = ""
+    pnp_device_id: str = ""
 
 
 def can_safely_eject_device(device: Any) -> tuple[bool, str]:
@@ -101,6 +103,36 @@ def _smart_physicaldrive_number(name: str) -> int | None:
     import re
     match = re.search(r"physicaldrive(\d+)", name, flags=re.IGNORECASE)
     return int(match.group(1)) if match else None
+ 
+
+def windows_disk_identity(disk: dict[str, Any]) -> str:
+    """Build a stable key for reconciling Windows disk-arrival/removal events."""
+    unique_id = _normal_identity(disk.get("UniqueId") or disk.get("Guid"))
+    if unique_id:
+        return f"uid:{unique_id}"
+    pnp_id = _normal_identity(disk.get("PNPDeviceID"))
+    if pnp_id:
+        return f"pnp:{pnp_id}"
+    serial = _normal_identity(disk.get("SerialNumber"))
+    size = int(disk.get("Size") or 0)
+    if serial:
+        return f"serial:{serial}:size:{size}"
+    model = _normal_identity(disk.get("FriendlyName") or disk.get("Model"))
+    number = int(disk.get("Number", disk.get("Index", -1)) or -1)
+    return f"fallback:{number}:{model}:{size}"
+
+
+def device_identity_key(device: Device) -> str:
+    """Use the same identity scheme for a Device already in the UI cache."""
+    return windows_disk_identity({
+        "UniqueId": getattr(device, "unique_id", ""),
+        "PNPDeviceID": getattr(device, "pnp_device_id", ""),
+        "SerialNumber": getattr(device, "serial", ""),
+        "FriendlyName": getattr(device, "model", ""),
+        "Size": getattr(device, "capacity_bytes", 0),
+        "Number": getattr(device, "windows_disk_number", -1),
+    })
+
 
 
 def discover_devices() -> list[Device]:
@@ -231,6 +263,8 @@ def discover_devices() -> list[Device]:
             smart_supported=bool(match and match.smart_supported),
             is_boot=(True if disk.get("IsBoot") is None else bool(disk.get("IsBoot"))),
             is_system=(True if disk.get("IsSystem") is None else bool(disk.get("IsSystem"))),
+            unique_id=str(disk.get("UniqueId") or disk.get("Guid") or ""),
+            pnp_device_id=str(disk.get("PNPDeviceID") or ""),
             smart_error=(
                 match.smart_error if match else
                 (smart_scan_error or "该物理磁盘未出现在 smartctl 可访问设备列表中；分区信息仍可读取。")
@@ -263,12 +297,58 @@ def read_smart(device: Device) -> dict[str, Any]:
             f"SMART 数据读取失败（退出码 {proc.returncode}）：{detail}"
         )
 
+
     payload["_diskrescue_diagnostics"] = {
         "command": command,
         "return_code": proc.returncode,
         "stderr": proc.stderr.strip(),
     }
     return payload
+
+
+def discover_device_from_windows_disk(disk: dict[str, Any]) -> Device:
+    """Discover only one newly-arrived disk; never probe existing disks."""
+    number = int(disk.get("Number", disk.get("Index", -1)) or -1)
+    if number < 0:
+        raise SmartctlError("Windows 没有提供有效的物理磁盘编号。")
+
+    windows_name = str(disk.get("DeviceID") or f"\\\\.\\PhysicalDrive{number}")
+    device = Device(
+        name=windows_name,
+        model=str(disk.get("FriendlyName") or disk.get("Model") or f"Physical Disk {number}"),
+        serial=str(disk.get("SerialNumber") or ""),
+        capacity_bytes=int(disk.get("Size") or 0),
+        windows_disk_number=number,
+        partition_style=str(disk.get("PartitionStyle") or "Unknown"),
+        bus_type=str(disk.get("BusType") or ""),
+        protocol=str(disk.get("BusType") or ""),
+        operational_status=str(disk.get("OperationalStatus") or ""),
+        is_offline=bool(disk.get("IsOffline")),
+        is_read_only=bool(disk.get("IsReadOnly")),
+        is_boot=(True if disk.get("IsBoot") is None else bool(disk.get("IsBoot"))),
+        is_system=(True if disk.get("IsSystem") is None else bool(disk.get("IsSystem"))),
+        unique_id=str(disk.get("UniqueId") or disk.get("Guid") or ""),
+        pnp_device_id=str(disk.get("PNPDeviceID") or ""),
+    )
+
+    if not smartctl_path():
+        device.smart_error = "找不到 smartctl.exe；该新磁盘仍可读取分区信息。"
+        return device
+
+    try:
+        payload = read_smart(device)
+        device.cached_payload = payload
+        device.model = str(payload.get("model_name") or payload.get("product") or device.model)
+        device.serial = str(payload.get("serial_number") or device.serial)
+        device.capacity_bytes = int(
+            payload.get("user_capacity", {}).get("bytes")
+            or payload.get("nvme_total_capacity")
+            or device.capacity_bytes
+        )
+        device.smart_supported = True
+    except Exception as exc:
+        device.smart_error = str(exc)
+    return device
 
 
 def _number(value: Any) -> str:
