@@ -41,8 +41,14 @@ from PySide6.QtWidgets import (
 
 from .main_window import DeviceReadWorker, DiscoveryWorker, PartitionMap, human_bytes, percent
 from .device_notifications import WindowsDeviceChangeEventFilter
-from .disk_layout import safe_eject_windows_disk
-from .smartctl import Device, can_safely_eject_device
+from .disk_layout import safe_eject_windows_disk, list_windows_disks
+from .smartctl import (
+    Device,
+    can_safely_eject_device,
+    discover_device_from_windows_disk,
+    device_identity_key,
+    windows_disk_identity,
+)
 from .smart_report import build_smart_report
 from .file_browser import (
     DEFAULT_SEARCH_RESULT_LIMIT,
@@ -118,6 +124,60 @@ class SafeEjectWorker(QThread):
         self.completed.emit(self.disk_number, success, message)
 
 
+class DeviceInventoryWorker(QThread):
+    """Compare a light Windows inventory and probe SMART only for new disks."""
+
+    inventory_ready = Signal(object, object)
+    failed = Signal(str)
+
+    def __init__(self, known_keys: set[str], parent=None):
+        super().__init__(parent)
+        self.known_keys = set(known_keys)
+
+    def run(self):
+        try:
+            rows = list_windows_disks()
+            added_devices = []
+            seen = set()
+            for row in rows:
+                key = windows_disk_identity(row)
+                if key in self.known_keys or key in seen:
+                    continue
+                seen.add(key)
+                try:
+                    # This targets one newly-arrived PhysicalDrive. It does not
+                    # call smartctl --scan-open or read SMART from existing disks.
+                    added_devices.append(discover_device_from_windows_disk(row))
+                except Exception:
+                    # Keep the disk visible even when SMART enrichment fails.
+                    number_value = row.get("Number")
+                    number = int(number_value if number_value is not None else -1)
+                    if number < 0:
+                        continue
+                    added_devices.append(Device(
+                        name=str(row.get("DeviceID") or f"\\\\.\\PhysicalDrive{number}"),
+                        model=str(row.get("FriendlyName") or f"Physical Disk {number}"),
+                        serial=str(row.get("SerialNumber") or ""),
+                        capacity_bytes=int(row.get("Size") or 0),
+                        windows_disk_number=number,
+                        partition_style=str(row.get("PartitionStyle") or "Unknown"),
+                        bus_type=str(row.get("BusType") or ""),
+                        protocol=str(row.get("BusType") or ""),
+                        operational_status=str(row.get("OperationalStatus") or ""),
+                        is_offline=bool(row.get("IsOffline")),
+                        is_read_only=bool(row.get("IsReadOnly")),
+                        is_boot=(True if row.get("IsBoot") is None else bool(row.get("IsBoot"))),
+                        is_system=(True if row.get("IsSystem") is None else bool(row.get("IsSystem"))),
+                        unique_id=str(row.get("UniqueId") or row.get("Guid") or ""),
+                        pnp_device_id=str(row.get("PNPDeviceID") or ""),
+                        inventory_key=key,
+                        smart_error="SMART 识别失败；仍可读取分区信息。",
+                    ))
+            self.inventory_ready.emit(rows, added_devices)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class MainWindow(QMainWindow):
     """Partition-oriented, read-only DiskRescue workbench."""
 
@@ -140,6 +200,7 @@ class MainWindow(QMainWindow):
         self._read_workers: dict[int, DeviceReadWorker] = {}
         self._read_errors: dict[int, str] = {}
         self._discovery_thread = None
+        self._device_inventory_thread = None
         self._building_tree = False
         self._available_hfs_reports: list[dict[str, Any]] = []
         self._browser_kind = "none"
@@ -197,6 +258,10 @@ class MainWindow(QMainWindow):
             self._discovery_thread is not None
             and self._discovery_thread.isRunning()
         )
+        inventory_busy = (
+            self._device_inventory_thread is not None
+            and self._device_inventory_thread.isRunning()
+        )
         eject_busy = (
             self._eject_worker is not None
             and self._eject_worker.isRunning()
@@ -205,17 +270,203 @@ class MainWindow(QMainWindow):
             worker is not None and worker.isRunning()
             for worker in self._read_workers.values()
         )
-        if discovery_busy or eject_busy or read_busy:
-            # Completion handlers retry this queued refresh; do not overlap
-            # discovery with SMART/partition reads or an eject operation.
+        if discovery_busy or inventory_busy or eject_busy or read_busy:
+            # Reconcile only after active operations finish; never overlap
+            # device enumeration with a disk read or safe-eject request.
             return
 
         self._device_change_pending = False
         self.statusBar().showMessage(
-            "检测到 Windows 设备变化，正在自动刷新磁盘清单……",
+            "检测到 Windows 设备变化，正在增量更新磁盘清单……",
             6000,
         )
-        self.scan()
+        self.refresh_device_inventory()
+
+    def refresh_device_inventory(self):
+        """Reconcile arrivals/removals without clearing existing device data."""
+        if self._closing:
+            return
+        if self._device_inventory_thread is not None and self._device_inventory_thread.isRunning():
+            return
+        if self._discovery_thread is not None and self._discovery_thread.isRunning():
+            self._device_change_pending = True
+            return
+        if any(worker is not None and worker.isRunning() for worker in self._read_workers.values()):
+            self._device_change_pending = True
+            return
+        if self._eject_worker is not None and self._eject_worker.isRunning():
+            self._device_change_pending = True
+            return
+
+        known_keys = {device_identity_key(device) for device in self.devices}
+        self._device_inventory_thread = DeviceInventoryWorker(known_keys, self)
+        self._device_inventory_thread.inventory_ready.connect(self._on_device_inventory_ready)
+        self._device_inventory_thread.failed.connect(self._on_device_inventory_failed)
+        self._device_inventory_thread.finished.connect(self._on_device_inventory_finished)
+        self._device_inventory_thread.finished.connect(self._device_inventory_thread.deleteLater)
+        self._device_inventory_thread.start()
+
+    def _on_device_inventory_ready(self, inventory_rows, added_devices):
+        old_devices = list(self.devices)
+        old_items = dict(self.device_items)
+        old_cache = dict(self._device_cache)
+        old_errors = dict(self._read_errors)
+        selected_key = (
+            device_identity_key(old_devices[self.current_device_index])
+            if self.current_device_index is not None
+            and 0 <= self.current_device_index < len(old_devices)
+            else None
+        )
+
+        old_by_key = {
+            device_identity_key(device): (index, device)
+            for index, device in enumerate(old_devices)
+        }
+        additions_by_key = {
+            device_identity_key(device): device
+            for device in (added_devices or [])
+        }
+
+        new_devices = []
+        new_items = {}
+        new_cache = {}
+        new_errors = {}
+        new_index_by_key = {}
+
+        rows = sorted(
+            inventory_rows or [],
+            key=lambda row: int(row.get("Number") if row.get("Number") is not None else 999999),
+        )
+        for row in rows:
+            key = windows_disk_identity(row)
+            if key in new_index_by_key:
+                continue
+            if key in old_by_key:
+                old_index, device = old_by_key[key]
+                # Update only Windows' volatile inventory metadata. Preserve
+                # the existing SMART identity, payload, partition result and UI cache.
+                number_value = row.get("Number")
+                if number_value is not None:
+                    device.windows_disk_number = int(number_value)
+                device.partition_style = str(row.get("PartitionStyle") or device.partition_style or "Unknown")
+                device.bus_type = str(row.get("BusType") or device.bus_type or "")
+                device.operational_status = str(row.get("OperationalStatus") or device.operational_status or "")
+                device.is_offline = bool(row.get("IsOffline"))
+                device.is_read_only = bool(row.get("IsReadOnly"))
+                if row.get("IsBoot") is not None:
+                    device.is_boot = bool(row.get("IsBoot"))
+                if row.get("IsSystem") is not None:
+                    device.is_system = bool(row.get("IsSystem"))
+                device.unique_id = str(row.get("UniqueId") or row.get("Guid") or device.unique_id or "")
+                device.pnp_device_id = str(row.get("PNPDeviceID") or device.pnp_device_id or "")
+                device.inventory_key = key
+                if not device.model:
+                    device.model = str(row.get("FriendlyName") or row.get("Model") or "")
+                if not device.serial:
+                    device.serial = str(row.get("SerialNumber") or "")
+                if not device.capacity_bytes:
+                    device.capacity_bytes = int(row.get("Size") or 0)
+                # Keep direct PhysicalDrive paths aligned if Windows renumbers a disk.
+                if "physicaldrive" in str(device.name).lower() and device.windows_disk_number is not None:
+                    device.name = str(row.get("DeviceID") or f"\\\\.\\PhysicalDrive{device.windows_disk_number}")
+                root = old_items.get(old_index)
+                cached = old_cache.get(old_index)
+                if cached is not None:
+                    new_cache[len(new_devices)] = cached
+                if old_index in old_errors:
+                    new_errors[len(new_devices)] = old_errors[old_index]
+            else:
+                device = additions_by_key.get(key)
+                if device is None:
+                    continue
+                root = None
+
+            index = len(new_devices)
+            disk_number = device.windows_disk_number
+            disk_label = f"HD{disk_number}" if disk_number is not None else "设备"
+            name = device.model or device.name or "未知型号"
+            if root is None:
+                root = QTreeWidgetItem()
+            root.setText(0, f"{disk_label}: {name}  ({human_bytes(device.capacity_bytes)})")
+            root.setData(0, USER_ROLE, ("disk", index))
+            root.setToolTip(
+                0,
+                f"{device.name}\n型号：{name}\n容量：{human_bytes(device.capacity_bytes)}"
+                f"\n总线：{device.bus_type or device.protocol or '未知'}"
+                f"\n分区表：{device.partition_style or '未知'}"
+                f"\nSMART：{'可用' if device.smart_supported else '不可用'}"
+                "\n单击：切换 / 查看缓存；双击：重新读取该磁盘",
+            )
+            for child_index in range(root.childCount()):
+                child = root.child(child_index)
+                child_data = child.data(0, USER_ROLE)
+                if child_data and child_data[0] == "partition":
+                    child.setData(0, USER_ROLE, ("partition", index, int(child_data[2])))
+            new_devices.append(device)
+            new_items[index] = root
+            new_index_by_key[key] = index
+
+        added_count = sum(1 for device in new_devices if device_identity_key(device) not in old_by_key)
+        removed_count = max(len(old_devices) - (len(new_devices) - added_count), 0)
+        selected_index = new_index_by_key.get(selected_key) if selected_key else None
+        selection_preserved = selected_index is not None
+
+        self.device_list.blockSignals(True)
+        self._building_tree = True
+        while self.device_list.topLevelItemCount():
+            self.device_list.takeTopLevelItem(0)
+        for index in range(len(new_devices)):
+            self.device_list.addTopLevelItem(new_items[index])
+        self._building_tree = False
+        self.device_list.blockSignals(False)
+
+        self.devices = new_devices
+        self.device_items = new_items
+        self._device_cache = new_cache
+        self._read_errors = new_errors
+
+        if selection_preserved:
+            self.current_device_index = selected_index
+            self.device_list.setCurrentItem(new_items[selected_index])
+            # Intentionally do not call selection_changed: the selected disk has
+            # not changed, so no SMART, partition or file-system read is needed.
+        elif new_devices:
+            self.current_device_index = None
+            self.current_partition_index = None
+            self.current_payload = None
+            self.current_layout = None
+            self.hfsplus_reports = []
+            self._clear_workbench()
+            self.device_list.blockSignals(True)
+            self.device_list.setCurrentItem(new_items[0])
+            self.device_list.blockSignals(False)
+            self.selection_changed(0)
+        else:
+            self.current_device_index = None
+            self.current_partition_index = None
+            self.current_payload = None
+            self.current_layout = None
+            self.hfsplus_reports = []
+            self._clear_workbench()
+            self.disk_summary.setText("当前没有检测到已连接的物理磁盘。")
+            self.statusBar().showMessage("磁盘设备已全部移除")
+
+        if added_count or removed_count:
+            self.statusBar().showMessage(
+                f"设备清单已增量更新：新增 {added_count} 个，移除 {removed_count} 个；"
+                "其他磁盘的缓存与显示结果已保留。",
+                8000,
+            )
+        elif new_devices:
+            self.statusBar().showMessage("设备清单无变化；未重新读取现有磁盘。", 5000)
+
+    def _on_device_inventory_failed(self, message):
+        self.statusBar().showMessage(f"设备清单增量更新失败：{message}", 10000)
+
+    def _on_device_inventory_finished(self):
+        self._device_inventory_thread = None
+        if self._device_change_pending and not self._closing:
+            QTimer.singleShot(150, self._run_pending_device_change_scan)
 
     def _build_menus_and_toolbar(self):
         file_menu = self.menuBar().addMenu("文件(&F)")
@@ -775,6 +1026,11 @@ class MainWindow(QMainWindow):
         )
 
     def scan(self):
+        # This is the explicit full scan action. It is intentionally separate
+        # from hot-plug reconciliation and may rebuild the complete inventory.
+        if self._device_inventory_thread is not None and self._device_inventory_thread.isRunning():
+            self.statusBar().showMessage("正在更新设备清单，请稍后再执行完整扫描。")
+            return
         if self._discovery_thread is not None and self._discovery_thread.isRunning():
             return
         running = [
@@ -2165,7 +2421,8 @@ class MainWindow(QMainWindow):
             if worker is not None and worker.isRunning():
                 worker.requestInterruption()
         workers = (
-            list(self._read_workers.values())
+            ([self._device_inventory_thread] if self._device_inventory_thread is not None else [])
+            + list(self._read_workers.values())
             + list(self._browser_workers.values())
             + list(self._search_workers.values())
         )
