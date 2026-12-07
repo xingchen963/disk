@@ -181,7 +181,7 @@ class PartitionValidationStatusTests(unittest.TestCase):
             self.assertIn("HD2", loading_identity)
             self.assertIn("BB3931010220", loading_identity)
             self.assertIn("512 字节", loading_identity)
-            self.assertIn("4096 字节", loading_identity)
+            self.assertIn("4,096 字节", loading_identity)
             self.assertIn("USB", loading_identity)
 
             page.set_disk_data(0, device, {
@@ -193,7 +193,7 @@ class PartitionValidationStatusTests(unittest.TestCase):
             })
             final_identity = page.device_identity.text()
             self.assertIn("BB3931010220", final_identity)
-            self.assertIn("4096 字节", final_identity)
+            self.assertIn("4,096 字节", final_identity)
 
             page.clear_disk()
             self.assertIn("序列号：未提供", page.device_identity.text())
