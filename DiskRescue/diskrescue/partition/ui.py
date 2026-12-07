@@ -117,11 +117,20 @@ class PartitionManagerPage(QWidget):
             "合并分区": "文件系统收缩/移动/扩容及数据迁移后端尚未接入",
             "分拆分区": "文件系统收缩及分区表写入后端尚未接入",
             "扩容分区": "文件系统扩容及分区表写入后端尚未接入",
+            "格式化分区": "文件系统格式化后端尚未接入",
         }
+        # Formatting is a frequent, destructive operation: keep its entry
+        # visible beside the layout controls as well as in the Partition menu.
+        self.visible_operations = list(self.layout_operations) + [
+            (
+                "格式化分区",
+                "在选定分区创建新的文件系统；原有文件数据将被破坏。",
+            )
+        ]
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(5)
-        for label, description in self.layout_operations:
+        for label, description in self.visible_operations:
             button = QPushButton(label)
             button.setObjectName("partitionOperationButton")
             button.setEnabled(False)
