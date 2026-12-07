@@ -12,8 +12,10 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QSplitter,
+    QToolButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -137,7 +139,34 @@ class PartitionManagerPage(QWidget):
                 )
                 self.operation_buttons[label] = button
                 row.addWidget(button)
+
+            # Keep secondary actions inside the same toolbar row, aligned to
+            # the right-hand blank area shown in the partition workspace.
             row.addStretch(1)
+            self.secondary_operations_menu = QMenu("其他分区操作", self)
+            self.menu_operation_actions = {}
+            for label, description, unavailable_reason in self.menu_operations:
+                action = self.secondary_operations_menu.addAction(label)
+                action.setEnabled(False)
+                action.setToolTip(
+                    f"{description}\\n当前不可用：{unavailable_reason}"
+                )
+                self.menu_operation_actions[label] = action
+
+            self.secondary_operations_button = QToolButton()
+            self.secondary_operations_button.setObjectName("partitionOperationButton")
+            self.secondary_operations_button.setText("其他分区操作")
+            self.secondary_operations_button.setToolButtonStyle(
+                Qt.ToolButtonStyle.ToolButtonTextOnly
+            )
+            self.secondary_operations_button.setPopupMode(
+                QToolButton.ToolButtonPopupMode.InstantPopup
+            )
+            self.secondary_operations_button.setMenu(self.secondary_operations_menu)
+            self.secondary_operations_button.setToolTip(
+                "打开较少使用的分区数据、属性与维护操作"
+            )
+            row.addWidget(self.secondary_operations_button)
             root.addWidget(group)
 
         self.disk_summary = QLabel("请选择一块磁盘")
