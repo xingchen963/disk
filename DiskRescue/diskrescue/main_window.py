@@ -29,6 +29,22 @@ def human_bytes(value):
     return decimal_text
 
 
+def partition_capacity_text(partition):
+    """Return a compact decimal capacity label for one partition."""
+    try:
+        value = int(partition.get("Size") or 0)
+    except (AttributeError, TypeError, ValueError):
+        return "未知"
+    if value < 0:
+        return "未知"
+    amount = float(value)
+    for unit in ("B", "KB", "MB", "GB", "TB", "PB"):
+        if amount < 1000 or unit == "PB":
+            return f"{amount:,.1f} {unit}" if unit != "B" else f"{amount:,.0f} B"
+        amount /= 1000
+    return "未知"
+
+
 def percent(part, total):
     if total <= 0:
         return 0.0
@@ -109,7 +125,7 @@ class PartitionMap(QWidget):
         super().__init__()
         self.parts = []
         self.total = 0
-        self.setFixedHeight(44)
+        self.setFixedHeight(60)
         self.setSizePolicy(self.sizePolicy().horizontalPolicy(), self.sizePolicy().verticalPolicy())
 
     def set_data(self, parts, total):
@@ -151,6 +167,20 @@ class PartitionMap(QWidget):
         if drive:
             return f"{drive}盘 · {role}"
         return f"无盘符 · {role}"
+
+    @classmethod
+    def usage_color_pair(cls, used, free):
+        """Return the colors used for occupied and free portions of a partition."""
+        known = (
+            isinstance(used, (int, float))
+            and isinstance(free, (int, float))
+            and used >= 0
+            and free >= 0
+            and used + free > 0
+        )
+        if known:
+            return cls.USED_COLOR, cls.FREE_COLOR
+        return cls.UNKNOWN_COLOR, cls.UNKNOWN_COLOR
 
     @staticmethod
     def label_segment_bounds(x, segment_width, used_width=None):
@@ -196,22 +226,17 @@ class PartitionMap(QWidget):
 
             used = part.get("SizeUsed")
             free = part.get("SizeRemaining")
-            known = (
-                isinstance(used, (int, float))
-                and isinstance(free, (int, float))
-                and used >= 0
-                and free >= 0
-                and used + free > 0
-            )
+            occupied_color, free_color = self.usage_color_pair(used, free)
+            known = occupied_color == self.USED_COLOR
             if known:
                 used_w = min(max(round(seg_w * used / (used + free)), 0), seg_w)
                 painter.fillRect(
                     x, bar.top(), used_w, bar.height(),
-                    QColor(self.USED_COLOR)
+                    QColor(occupied_color)
                 )
                 painter.fillRect(
                     x + used_w, bar.top(), seg_w - used_w, bar.height(),
-                    QColor(self.FREE_COLOR)
+                    QColor(free_color)
                 )
                 if 0 < used_w < seg_w:
                     painter.setPen(QPen(QColor("#3d4a59"), 1))
@@ -233,21 +258,50 @@ class PartitionMap(QWidget):
                 x, seg_w, label_used_width
             )
             if drive and label_width >= 48:
-                label_font = QFont(painter.font())
-                label_font.setPointSize(15)
-                label_font.setBold(True)
-                painter.setFont(label_font)
+                content_rect = QRect(
+                    label_x + 2,
+                    bar.top() + 1,
+                    max(label_width - 4, 1),
+                    max(bar.height() - 2, 1),
+                )
                 painter.setPen(QColor(self.LABEL_COLOR))
+
+                drive_font = QFont(painter.font())
+                drive_font.setPointSize(12)
+                drive_font.setBold(True)
+                painter.setFont(drive_font)
+                drive_rect = QRect(
+                    content_rect.left(),
+                    content_rect.top(),
+                    content_rect.width(),
+                    min(25, content_rect.height()),
+                )
                 painter.drawText(
-                    QRect(
-                        label_x + 2,
-                        bar.top(),
-                        max(label_width - 4, 1),
-                        bar.height(),
-                    ),
-                    Qt.AlignmentFlag.AlignCenter,
+                    drive_rect,
+                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
                     f"{drive}:",
                 )
+
+                capacity_text = partition_capacity_text(part)
+                capacity_font = QFont(painter.font())
+                capacity_font.setPointSize(8)
+                capacity_font.setBold(False)
+                painter.setFont(capacity_font)
+                capacity_text_width = painter.fontMetrics().horizontalAdvance(
+                    capacity_text
+                )
+                capacity_rect = QRect(
+                    content_rect.left(),
+                    drive_rect.bottom() + 1,
+                    content_rect.width(),
+                    max(content_rect.bottom() - drive_rect.bottom(), 1),
+                )
+                if capacity_rect.height() >= 14 and capacity_rect.width() >= capacity_text_width + 8:
+                    painter.drawText(
+                        capacity_rect,
+                        Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+                        capacity_text,
+                    )
                 painter.setPen(Qt.PenStyle.NoPen)
 
             x += seg_w
