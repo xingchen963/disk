@@ -34,6 +34,30 @@ def format_partition_validation(layout: Mapping[str, Any] | None) -> str:
             seen.add(text)
             warnings.append(text)
 
+    details: list[str] = []
+    for key, label in (
+        ("primary_header_crc_valid", "GPT 主表 Header CRC"),
+        ("primary_entries_crc_valid", "GPT 主表分区项 CRC"),
+        ("backup_header_crc_valid", "GPT 备份表 Header CRC"),
+        ("backup_entries_crc_valid", "GPT 备份表分区项 CRC"),
+        ("copies_consistent", "GPT 主备一致性"),
+        ("protective_mbr_valid", "保护 MBR"),
+    ):
+        if key in metadata:
+            details.append(f"{label}：{'通过' if metadata[key] else '异常'}")
+
+    if "ebr_count" in metadata:
+        details.append(f"EBR 记录：{metadata.get('ebr_count', 0)}")
+        details.append(f"逻辑分区：{metadata.get('logical_partition_count', 0)}")
+    containers = metadata.get("extended_partitions") or []
+    for index, container in enumerate(containers, start=1):
+        details.append(
+            f"扩展分区容器 {index}：LBA {container.get('start_lba')}–"
+            f"{container.get('end_lba_exclusive')}（结束位置不包含在范围内）"
+        )
+    if details:
+        state += "；" + "；".join(details)
+
     if warnings:
         shown = warnings[:5]
         warning_text = "；".join(shown)

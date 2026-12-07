@@ -280,6 +280,8 @@ class PartitionManagerPage(QWidget):
                 flags.append("只读")
             if part.get("IsOffline"):
                 flags.append("离线")
+            if part.get("IsLogical"):
+                flags.append("逻辑分区")
             values = [
                 str(part.get("PartitionNumber", row + 1)),
                 f"{drive}:" if drive else "—",
@@ -323,6 +325,14 @@ class PartitionManagerPage(QWidget):
             ("分区类型", part.get("PartitionTypeName") or "未知"),
             ("分区类型 GUID", part.get("PartitionTypeGuid") or part.get("GptType") or "不可用"),
             ("MBR 类型代码", part.get("MbrType") or "不适用"),
+            (
+                "分区层级",
+                "MBR 逻辑分区" if part.get("IsLogical")
+                else "MBR 主分区" if "MBR" in str(
+                    part.get("PartitionTableStyle") or self._layout.get("partition_table_style") or ""
+                ).upper()
+                else "不适用",
+            ),
             ("文件系统", part.get("DetectedFileSystem") or part.get("FileSystem") or "未知 / 未挂载"),
             ("起始偏移", f"{offset:,} 字节"),
             ("起始 LBA", f"{offset // logical_sector:,}"),

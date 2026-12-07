@@ -80,10 +80,26 @@ class PartitionValidationStatusTests(unittest.TestCase):
             page.set_disk_data(0, device, layout)
             self.assertIn("未验证", page.operation_status.text())
             self.assertIn("EBR at LBA 2048", page.operation_status.text())
+            self.assertIn("逻辑分区", page.partition_table.item(0, 7).text())
+            self.assertIn("MBR 逻辑分区", page.details.item(7, 1).text())
             self.assertIn("仍处于禁用状态", page.operation_status.text())
             self.assertTrue(all(not button.isEnabled()
                                 for button in page.operation_buttons.values()))
             self.assertEqual(page.partition_table.rowCount(), 1)
+
+            metadata_status = format_partition_validation({
+                "geometry_verified": False,
+                "partition_table_metadata": {
+                    "ebr_count": 2,
+                    "logical_partition_count": 2,
+                    "extended_partitions": [
+                        {"start_lba": 1000, "end_lba_exclusive": 4000}
+                    ],
+                },
+            })
+            self.assertIn("EBR 记录：2", metadata_status)
+            self.assertIn("逻辑分区：2", metadata_status)
+            self.assertIn("LBA 1000–4000", metadata_status)
         finally:
             page.close()
 
