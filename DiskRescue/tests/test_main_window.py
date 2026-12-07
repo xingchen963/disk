@@ -110,6 +110,8 @@ class MainWindowConstructionTests(unittest.TestCase):
                 smart_serial="Z503RJ3B",
                 capacity_bytes=3_000_592_982_016,
                 windows_disk_number=2,
+                partition_style="GPT",
+                operational_status="Online",
                 protocol="ATA",
                 bus_type="USB",
             )
