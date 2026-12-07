@@ -6,10 +6,11 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPalette
+from PySide6.QtGui import QColor, QImage, QPalette
 from PySide6.QtWidgets import QApplication, QTreeWidgetItem
 
 from diskrescue.workbench import MainWindow, USER_ROLE
+from diskrescue.main_window import PartitionMap
 
 _APP = QApplication.instance() or QApplication([])
 
@@ -84,6 +85,52 @@ class MainWindowConstructionTests(unittest.TestCase):
             self.assertEqual(window.partition_map.maximumHeight(), 44)
             self.assertFalse(hasattr(window, "partition_capacity_summary"))
             self.assertFalse(hasattr(window, "partition_legend"))
+        finally:
+            window.close()
+
+    def test_partition_map_uses_colors_by_space_state(self):
+        window = MainWindow()
+        try:
+            partition_map = window.partition_map
+            partition_map.resize(1000, 44)
+            partition_map.set_data(
+                [
+                    {
+                        "Size": 600,
+                        "SizeUsed": 200,
+                        "SizeRemaining": 400,
+                        "DriveLetter": "D",
+                    },
+                    {
+                        "Size": 300,
+                        "SizeUsed": None,
+                        "SizeRemaining": None,
+                    },
+                ],
+                1000,
+            )
+
+            image = QImage(1000, 44, QImage.Format.Format_ARGB32)
+            image.fill(QColor("#000000"))
+            partition_map.render(image)
+
+            # Sample away from the drive-letter text and partition separators.
+            self.assertEqual(
+                image.pixelColor(100, 5),
+                QColor(PartitionMap.USED_COLOR),
+            )
+            self.assertEqual(
+                image.pixelColor(450, 5),
+                QColor(PartitionMap.FREE_COLOR),
+            )
+            self.assertEqual(
+                image.pixelColor(750, 5),
+                QColor(PartitionMap.UNKNOWN_COLOR),
+            )
+            self.assertEqual(
+                image.pixelColor(950, 5),
+                QColor(PartitionMap.UNALLOCATED_COLOR),
+            )
         finally:
             window.close()
 
