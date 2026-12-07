@@ -212,10 +212,13 @@ class PartitionManagerPage(QWidget):
             self.clear_disk()
         elif selected_combo_index < 0:
             self._current_disk_index = None
+            self._layout = {}
             self.disk_summary.setText("请选择一块磁盘")
             self.partition_table.setRowCount(0)
             self.details.setRowCount(0)
+            self.detail_hint.setText("选择上方分区查看详细信息")
             self.partition_map.set_data([], 0)
+            self.operation_status.setText("请选择磁盘以读取分区表验证状态")
 
     def _on_disk_changed(self, combo_index):
         if combo_index < 0:
@@ -229,11 +232,13 @@ class PartitionManagerPage(QWidget):
 
     def set_loading(self, disk_index, device):
         self._current_disk_index = disk_index
+        self._layout = {}
         self.disk_summary.setText(
             f"{device.model or device.name} · 正在读取分区信息……"
         )
         self.partition_table.setRowCount(0)
         self.details.setRowCount(0)
+        self.detail_hint.setText("正在读取分区信息……")
         self.partition_map.set_data([], 0)
         self.operation_status.setText("正在读取原始分区表并校验几何结构……")
 
@@ -303,6 +308,8 @@ class PartitionManagerPage(QWidget):
         if parts:
             self.partition_table.selectRow(0)
             self._show_partition_details(0, 0, -1, -1)
+        else:
+            self.detail_hint.setText("当前没有可显示的分区详情")
         validation_status = format_partition_validation(self._layout)
         self.operation_status.setText(
             f"{validation_status}\n"
