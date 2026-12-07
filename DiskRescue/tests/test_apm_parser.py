@@ -195,7 +195,14 @@ class APMParserTests(unittest.TestCase):
                             for item in parsed["metadata"]["warnings"]))
 
     def test_oversized_map_is_bounded(self):
-        disk = self.make_disk(map_count=4096, block_size=65536, total_blocks=5000)
+        block_size = 65536
+        disk = self.make_disk(
+            map_count=257, block_size=block_size, total_blocks=300
+        )
+        first_entry = memoryview(disk.data)[block_size:block_size + 512]
+        first_entry[:2] = b"PM"
+        struct.pack_into(">I", first_entry, 4, 257)
+
         parsed = parse_apm(disk, len(disk.data))
         self.assertFalse(parsed["metadata"]["geometry_verified"])
         self.assertTrue(any("memory limit" in item
