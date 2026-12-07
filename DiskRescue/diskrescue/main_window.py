@@ -95,7 +95,11 @@ class DeviceReadWorker(QThread):
 
 class PartitionMap(QWidget):
     """Large disk map with partition letters/roles and used/free proportions."""
-    COLORS = ["#3678d4", "#229b73", "#d49b32", "#8a70d6", "#cf6b91", "#319da0"]
+    USED_COLOR = "#F28C28"       # Orange: occupied space
+    FREE_COLOR = "#F3E9D5"       # Warm ivory: free space inside a partition
+    UNALLOCATED_COLOR = "#626B76"  # Gray: disk space outside all partitions
+    UNKNOWN_COLOR = "#B8BEC7"    # Light gray: usage could not be determined
+    LABEL_COLOR = "#20252B"
     EFI_GUID = "C12A7328F81F11D2BA4B00A0C93EC93B"
     MSR_GUID = "E3C9E3160B5C4DB8817DF92DF00215AE"
     BASIC_GUID = "EBD0A0A2B9E5443387C068B6B72699C7"
@@ -156,7 +160,7 @@ class PartitionMap(QWidget):
         # legend or explanatory copy around the bar.
         bar = self.rect().adjusted(1, 2, -1, -2)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#454d5a"))
+        painter.setBrush(QColor(self.UNALLOCATED_COLOR))
         painter.drawRect(bar)
 
         if self.total <= 0:
@@ -189,11 +193,11 @@ class PartitionMap(QWidget):
                 used_w = min(max(round(seg_w * used / (used + free)), 0), seg_w)
                 painter.fillRect(
                     x, bar.top(), used_w, bar.height(),
-                    QColor(self.COLORS[index % len(self.COLORS)])
+                    QColor(self.USED_COLOR)
                 )
                 painter.fillRect(
                     x + used_w, bar.top(), seg_w - used_w, bar.height(),
-                    QColor("#FFFFFF")
+                    QColor(self.FREE_COLOR)
                 )
                 if 0 < used_w < seg_w:
                     painter.setPen(QPen(QColor("#3d4a59"), 1))
@@ -201,7 +205,7 @@ class PartitionMap(QWidget):
                     painter.setPen(Qt.PenStyle.NoPen)
             else:
                 painter.fillRect(
-                    x, bar.top(), seg_w, bar.height(), QColor("#B8BEC7")
+                    x, bar.top(), seg_w, bar.height(), QColor(self.UNKNOWN_COLOR)
                 )
 
             if index > 0:
@@ -215,8 +219,7 @@ class PartitionMap(QWidget):
                 label_font.setPointSize(15)
                 label_font.setBold(True)
                 painter.setFont(label_font)
-                label_color = "#17202b" if index % len(self.COLORS) == 2 else "#f8fafc"
-                painter.setPen(QColor(label_color))
+                painter.setPen(QColor(self.LABEL_COLOR))
                 painter.drawText(
                     QRect(x + 2, bar.top(), max(seg_w - 4, 1), bar.height()),
                     Qt.AlignmentFlag.AlignCenter,
