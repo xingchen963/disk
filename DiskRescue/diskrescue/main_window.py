@@ -152,6 +152,20 @@ class PartitionMap(QWidget):
             return f"{drive}盘 · {role}"
         return f"无盘符 · {role}"
 
+    @staticmethod
+    def label_segment_bounds(x, segment_width, used_width=None):
+        """Place a drive label inside the largest visible color block."""
+        width = max(0, int(segment_width))
+        left = int(x)
+        if used_width is None:
+            return left, width
+
+        occupied_width = max(0, min(int(used_width), width))
+        free_width = width - occupied_width
+        if occupied_width >= free_width:
+            return left, occupied_width
+        return left + occupied_width, free_width
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -214,14 +228,23 @@ class PartitionMap(QWidget):
                 painter.setPen(Qt.PenStyle.NoPen)
 
             drive = str(part.get("DriveLetter") or "").strip().upper()
-            if drive and seg_w >= 72:
+            label_used_width = used_w if known else None
+            label_x, label_width = self.label_segment_bounds(
+                x, seg_w, label_used_width
+            )
+            if drive and label_width >= 48:
                 label_font = QFont(painter.font())
                 label_font.setPointSize(15)
                 label_font.setBold(True)
                 painter.setFont(label_font)
                 painter.setPen(QColor(self.LABEL_COLOR))
                 painter.drawText(
-                    QRect(x + 2, bar.top(), max(seg_w - 4, 1), bar.height()),
+                    QRect(
+                        label_x + 2,
+                        bar.top(),
+                        max(label_width - 4, 1),
+                        bar.height(),
+                    ),
                     Qt.AlignmentFlag.AlignCenter,
                     f"{drive}:",
                 )
