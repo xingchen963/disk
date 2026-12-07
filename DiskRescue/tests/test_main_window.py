@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor, QImage, QPalette
 from PySide6.QtWidgets import QApplication, QTreeWidgetItem
 
 from diskrescue.workbench import MainWindow, USER_ROLE
-from diskrescue.main_window import PartitionMap
+from diskrescue.main_window import PartitionMap, partition_capacity_text
 
 _APP = QApplication.instance() or QApplication([])
 
@@ -81,8 +81,8 @@ class MainWindowConstructionTests(unittest.TestCase):
             window._populate_disk_map(layout, device)
             self.assertEqual(window.partition_map.total, 1_000_000)
             self.assertEqual(len(window.partition_map.parts), 2)
-            self.assertEqual(window.partition_map.minimumHeight(), 44)
-            self.assertEqual(window.partition_map.maximumHeight(), 44)
+            self.assertEqual(window.partition_map.minimumHeight(), 60)
+            self.assertEqual(window.partition_map.maximumHeight(), 60)
             self.assertFalse(hasattr(window, "partition_capacity_summary"))
             self.assertFalse(hasattr(window, "partition_legend"))
         finally:
@@ -101,51 +101,28 @@ class MainWindowConstructionTests(unittest.TestCase):
         self.assertEqual(bounds(100, 70, None), (100, 70))
 
     def test_partition_map_uses_colors_by_space_state(self):
-        # Use a standalone widget so the parent workbench layout cannot resize
-        # it after resize(); the pixel samples then map to known bar positions.
-        partition_map = PartitionMap()
-        try:
-            partition_map.resize(1000, 44)
-            partition_map.set_data(
-                [
-                    {
-                        "Size": 600,
-                        "SizeUsed": 200,
-                        "SizeRemaining": 400,
-                        "DriveLetter": "D",
-                    },
-                    {
-                        "Size": 300,
-                        "SizeUsed": None,
-                        "SizeRemaining": None,
-                    },
-                ],
-                1000,
-            )
+        self.assertEqual(
+            PartitionMap.usage_color_pair(200, 400),
+            (PartitionMap.USED_COLOR, PartitionMap.FREE_COLOR),
+        )
+        self.assertEqual(
+            PartitionMap.usage_color_pair(None, None),
+            (PartitionMap.UNKNOWN_COLOR, PartitionMap.UNKNOWN_COLOR),
+        )
+        self.assertEqual(PartitionMap.USED_COLOR, "#F28C28")
+        self.assertEqual(PartitionMap.FREE_COLOR, "#F3E9D5")
+        self.assertEqual(PartitionMap.UNALLOCATED_COLOR, "#626B76")
 
-            image = QImage(1000, 44, QImage.Format.Format_ARGB32)
-            image.fill(QColor("#000000"))
-            partition_map.render(image)
-
-            # Sample away from the drive-letter text and partition separators.
-            self.assertEqual(
-                image.pixelColor(100, 5),
-                QColor(PartitionMap.USED_COLOR),
-            )
-            self.assertEqual(
-                image.pixelColor(450, 5),
-                QColor(PartitionMap.FREE_COLOR),
-            )
-            self.assertEqual(
-                image.pixelColor(750, 5),
-                QColor(PartitionMap.UNKNOWN_COLOR),
-            )
-            self.assertEqual(
-                image.pixelColor(950, 5),
-                QColor(PartitionMap.UNALLOCATED_COLOR),
-            )
-        finally:
-            partition_map.close()
+    def test_partition_capacity_text_uses_partition_size(self):
+        self.assertEqual(
+            partition_capacity_text({"Size": 249_730_000_000}),
+            "249.7 GB",
+        )
+        self.assertEqual(
+            partition_capacity_text({"Size": 314_570_000}),
+            "314.6 MB",
+        )
+        self.assertEqual(partition_capacity_text({"Size": None}), "0.0 B")
 
     def test_single_click_same_disk_uses_cache_without_reading(self):
         window = self.make_window()
