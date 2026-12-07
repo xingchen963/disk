@@ -64,21 +64,38 @@ class MainWindowConstructionTests(unittest.TestCase):
         window = MainWindow()
         try:
             buttons = window.partition_manager_page.operation_buttons
-            expected = {
-                "保存分区", "快速分区", "建新分区", "格式化分区", "删除分区",
-                "合并分区", "分拆分区", "扩容分区", "复制分区", "备份分区",
-                "隐藏/取消隐藏分区", "备份分区表", "修复分区表",
-                "修改分区参数", "修改卷标/卷序列号",
+            visible_expected = {
+                "保存分区", "快速分区", "建新分区", "删除分区",
+                "合并分区", "分拆分区", "扩容分区",
             }
-            self.assertEqual(set(buttons), expected)
+            self.assertEqual(set(buttons), visible_expected)
             self.assertTrue(all(not button.isEnabled() for button in buttons.values()))
             self.assertEqual(
                 set(window.partition_manager_page.operation_groups),
-                {"分区布局", "分区数据", "分区属性与维护"},
+                {"分区布局"},
+            )
+
+            menu_expected = [
+                "格式化分区", "复制分区", "备份分区",
+                "隐藏/取消隐藏分区", "修改分区参数",
+                "修改卷标/卷序列号", "备份分区表", "修复分区表",
+            ]
+            self.assertEqual(
+                [action.text() for action in window.partition_operations_menu.actions()],
+                menu_expected,
+            )
+            self.assertEqual(
+                window.partition_operations_menu.title(),
+                "其他分区操作(&P)",
+            )
+            self.assertEqual(set(window.partition_menu_actions), set(menu_expected))
+            self.assertTrue(
+                all(not action.isEnabled()
+                    for action in window.partition_menu_actions.values())
             )
             self.assertIn(
                 "不会修改物理硬盘或 USB 设备序列号",
-                buttons["修改卷标/卷序列号"].toolTip(),
+                window.partition_menu_actions["修改卷标/卷序列号"].toolTip(),
             )
         finally:
             window.close()
