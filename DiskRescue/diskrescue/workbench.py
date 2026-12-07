@@ -593,7 +593,16 @@ class MainWindow(QMainWindow):
 
         # Secondary partition actions live in one flat top-level menu so the
         # partition workspace keeps only its frequently used layout row.
-        self.partition_operations_menu = self.menuBar().addMenu("其他分区操作(&P)")
+        help_menu_action = next(
+            (item for item in self.menuBar().actions() if item.text().startswith("帮助")),
+            None,
+        )
+        if help_menu_action is not None:
+            self.partition_operations_menu = self.menuBar().insertMenu(
+                help_menu_action, "其他分区操作(&P)"
+            )
+        else:
+            self.partition_operations_menu = self.menuBar().addMenu("其他分区操作(&P)")
         self.partition_menu_actions = {}
         for label, description, unavailable_reason in self.partition_manager_page.menu_operations:
             action = QAction(label, self)
