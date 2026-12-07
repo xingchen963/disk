@@ -81,3 +81,7 @@ pyinstaller --noconfirm --clean --windowed --uac-admin --name DiskRescue main.py
 
 ## Development status
 This is a source-code prototype, not a tested production recovery tool. Hardware-specific USB bridge behavior, raw-sector access permissions, damaged partition structures, and Windows PE compatibility require validation on real hardware.
+
+## Partition Manager (new independent module)
+
+The independent `diskrescue.partition` package establishes the platform-neutral foundation for partition administration: normalized disk/partition/table models, byte-accurate free-space calculation, layout validation, and side-effect-free preview plans for create, delete, adjacent merge, copy, and grow operations. It does **not** write to physical disks yet. See [Partition Manager architecture and roadmap](docs/PARTITION_MANAGER.md).
