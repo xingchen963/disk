@@ -41,6 +41,25 @@ class MainWindowConstructionTests(unittest.TestCase):
         window.device_list.blockSignals(False)
         return window
 
+    def test_partition_toolbar_button_opens_dedicated_workspace(self):
+        window = MainWindow()
+        try:
+            action_labels = [action.text() for action in window.toolbar.actions()]
+            self.assertIn("扫描磁盘", action_labels)
+            self.assertIn("分区", action_labels)
+            self.assertFalse(hasattr(window, "banner"))
+            self.assertIs(window.workspace_stack.currentWidget(), window.workbench_page)
+
+            window.partition_action.trigger()
+            self.assertIs(
+                window.workspace_stack.currentWidget(),
+                window.partition_manager_page,
+            )
+            window.partition_manager_page.back_button.click()
+            self.assertIs(window.workspace_stack.currentWidget(), window.workbench_page)
+        finally:
+            window.close()
+
     def test_partition_workbench_constructs(self):
         window = MainWindow()
         try:

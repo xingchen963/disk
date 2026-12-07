@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSplitter,
     QStyle,
+    QStackedWidget,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -50,6 +51,7 @@ from .smartctl import (
     windows_disk_identity,
 )
 from .smart_report import build_smart_report
+from .partition.ui import PartitionManagerPage
 from .file_browser import (
     DEFAULT_SEARCH_RESULT_LIMIT,
     DEFAULT_SEARCH_SCAN_LIMIT,
@@ -424,6 +426,9 @@ class MainWindow(QMainWindow):
 
         self.devices = new_devices
         self.device_items = new_items
+        self.partition_manager_page.set_inventory(
+            self.devices, selected_index
+        )
         self._device_cache = new_cache
         self._read_errors = new_errors
 
@@ -459,6 +464,7 @@ class MainWindow(QMainWindow):
             self.current_layout = None
             self.hfsplus_reports = []
             self._clear_workbench()
+            self.partition_manager_page.set_inventory([], None)
             self.disk_summary.setText("当前没有检测到已连接的物理磁盘。")
             self.statusBar().showMessage("磁盘设备已全部移除")
 
@@ -504,23 +510,17 @@ class MainWindow(QMainWindow):
         self.scan_action = QAction("扫描磁盘", self)
         self.scan_action.triggered.connect(self.scan)
         self.toolbar.addAction(self.scan_action)
-        self.toolbar.addSeparator()
-        self.toolbar.addWidget(QLabel("  原始扇区 / 分区表只读 · 文件操作仅作用于已挂载卷  "))
+
+        self.partition_action = QAction("分区", self)
+        self.partition_action.setToolTip("打开独立分区管理工作区")
+        self.partition_action.triggered.connect(self.show_partition_manager)
+        self.toolbar.addAction(self.partition_action)
 
     def _build_workbench(self):
         central = QWidget()
         root = QVBoxLayout(central)
         root.setContentsMargins(6, 5, 6, 5)
         root.setSpacing(5)
-
-        self.banner = QLabel(
-            "安全模式：磁盘身份、分区表、原始扇区和文件系统元数据只读。"
-            "已挂载的 Windows 分区可在文件浏览器中复制、粘贴或移至回收站；"
-            "这些文件操作不会修改分区表或原始扇区。"
-        )
-        self.banner.setWordWrap(True)
-        self.banner.setObjectName("safetyBanner")
-        root.addWidget(self.banner)
 
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.main_splitter.setChildrenCollapsible(False)
@@ -576,7 +576,47 @@ class MainWindow(QMainWindow):
         self.main_splitter.setSizes([285, 1100])
         root.addWidget(self.main_splitter, 1)
 
-        self.setCentralWidget(central)
+        self.workbench_page = central
+        self.partition_manager_page = PartitionManagerPage(self)
+        self.partition_manager_page.return_requested.connect(
+            self.show_detection_workbench
+        )
+        self.partition_manager_page.disk_selected.connect(
+            self._on_partition_manager_disk_selected
+        )
+
+        self.workspace_stack = QStackedWidget(self)
+        self.workspace_stack.addWidget(self.workbench_page)
+        self.workspace_stack.addWidget(self.partition_manager_page)
+        self.workspace_stack.setCurrentWidget(self.workbench_page)
+        self.setCentralWidget(self.workspace_stack)
+
+    def show_partition_manager(self):
+        self.partition_manager_page.set_inventory(
+            self.devices, self.current_device_index
+        )
+        if self.current_device_index is not None:
+            cached = self._device_cache.get(self.current_device_index)
+            if cached is not None:
+                self.partition_manager_page.set_disk_data(
+                    self.current_device_index,
+                    self.devices[self.current_device_index],
+                    cached.get("layout") or {},
+                )
+            elif self.current_device_index < len(self.devices):
+                self.partition_manager_page.set_loading(
+                    self.current_device_index,
+                    self.devices[self.current_device_index],
+                )
+        self.workspace_stack.setCurrentWidget(self.partition_manager_page)
+        self.statusBar().showMessage("已进入分区管理工作区")
+
+    def show_detection_workbench(self):
+        self.workspace_stack.setCurrentWidget(self.workbench_page)
+        self.statusBar().showMessage("已返回磁盘检测工作台")
+
+    def _on_partition_manager_disk_selected(self, index):
+        self.selection_changed(int(index))
 
     def _build_partition_tab(self):
         page = QWidget()
@@ -1267,6 +1307,8 @@ class MainWindow(QMainWindow):
             f"{device.bus_type or device.protocol or '总线未知'} · "
             f"{'正在重新读取……' if force_refresh else '正在读取……'}"
         )
+        if self.workspace_stack.currentWidget() is self.partition_manager_page:
+            self.partition_manager_page.set_loading(index, device)
         self._start_device_read(index, force_refresh=force_refresh)
 
     def _start_device_read(self, index: int, force_refresh: bool = False):
@@ -1333,6 +1375,10 @@ class MainWindow(QMainWindow):
         self.current_payload = payload or None
         self.current_layout = layout
         self.hfsplus_reports = hfsplus_reports
+        self.partition_manager_page.set_inventory(
+            self.devices, self.current_device_index
+        )
+        self.partition_manager_page.set_disk_data(index, device, layout)
 
         self._update_disk_summary(device, payload, layout, smart_error)
         self._populate_disk_map(layout, device)
@@ -2345,6 +2391,10 @@ class MainWindow(QMainWindow):
             return
 
         self.disk_summary.setText(f"读取失败：{message}")
+        if self.workspace_stack.currentWidget() is self.partition_manager_page:
+            self.partition_manager_page.disk_summary.setText(
+                f"读取失败：{message}"
+            )
         self.file_summary.setText(message)
         self.raw.setPlainText(message)
         self.statusBar().showMessage("磁盘信息读取失败")
