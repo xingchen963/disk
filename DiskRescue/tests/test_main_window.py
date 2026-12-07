@@ -116,13 +116,13 @@ class MainWindowConstructionTests(unittest.TestCase):
     def test_partition_capacity_text_uses_partition_size(self):
         self.assertEqual(
             partition_capacity_text({"Size": 249_730_000_000}),
-            "249.7 GB",
+            "249.73 GB",
         )
         self.assertEqual(
             partition_capacity_text({"Size": 314_570_000}),
-            "314.6 MB",
+            "314.57 MB",
         )
-        self.assertEqual(partition_capacity_text({"Size": None}), "0.0 B")
+        self.assertEqual(partition_capacity_text({"Size": None}), "未知")
 
     def test_single_click_same_disk_uses_cache_without_reading(self):
         window = self.make_window()
