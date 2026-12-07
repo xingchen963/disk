@@ -559,7 +559,7 @@ class MainWindow(QMainWindow):
         right_layout.addWidget(self.disk_summary)
 
         self.partition_map = PartitionMap()
-        self.partition_map.setFixedHeight(44)
+        self.partition_map.setFixedHeight(60)
         right_layout.addWidget(self.partition_map)
 
         self.detail_tabs = QTabWidget()
