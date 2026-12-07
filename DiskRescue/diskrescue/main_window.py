@@ -287,7 +287,7 @@ class PartitionMap(QWidget):
 
                 capacity_text = partition_capacity_text(part)
                 capacity_font = QFont(painter.font())
-                capacity_font.setPointSize(8)
+                capacity_font.setPointSize(12)
                 capacity_font.setBold(False)
                 painter.setFont(capacity_font)
                 capacity_text_width = painter.fontMetrics().horizontalAdvance(
