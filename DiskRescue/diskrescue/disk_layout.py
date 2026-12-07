@@ -388,47 +388,24 @@ def _parse_mbr(
     return parsed["partitions"], parsed["style"]
 
 
-def _parse_apm(raw_disk, first_sector: bytes) -> tuple[list[dict[str, Any]], str] | None:
-    if len(first_sector) < 8 or first_sector[:2] != b"ER":
+def _parse_apm(
+    raw_disk,
+    first_sector: bytes,
+    disk_size_bytes: int | None = None,
+) -> tuple[list[dict[str, Any]], str] | None:
+    """Compatibility wrapper around the strict APM parser."""
+    from .partition.tables.apm import parse_apm
+
+    if disk_size_bytes is None:
+        disk_size_bytes = getattr(raw_disk, "size_bytes", None)
+        if disk_size_bytes is None and hasattr(raw_disk, "data"):
+            disk_size_bytes = len(raw_disk.data)
+    if not disk_size_bytes:
         return None
-    block_size = struct.unpack_from(">H", first_sector, 2)[0]
-    total_blocks = struct.unpack_from(">I", first_sector, 4)[0]
-    if not (512 <= block_size <= 65536 and total_blocks > 0):
-        return [], "Apple Partition Map（APM，参数异常）"
-    first_map = raw_disk.read(block_size, block_size)
-    if len(first_map) < 16 or first_map[:2] != b"PM":
-        return [], "Apple Partition Map（APM，分区映射不可读）"
-    map_count = struct.unpack_from(">I", first_map, 4)[0]
-    if not (0 < map_count <= 4096):
-        return [], "Apple Partition Map（APM，分区数量异常）"
-    partitions = []
-    for index in range(map_count):
-        entry = raw_disk.read((index + 1) * block_size, block_size)
-        if len(entry) < 80 or entry[:2] != b"PM":
-            continue
-        start_block, block_count = struct.unpack_from(">II", entry, 8)
-        name = entry[16:48].split(b"\x00", 1)[0].decode("mac_roman", errors="replace").strip()
-        part_type = entry[48:80].split(b"\x00", 1)[0].decode("ascii", errors="replace").strip()
-        if block_count <= 0:
-            continue
-        partitions.append({
-            "PartitionNumber": index + 1,
-            "Offset": start_block * block_size,
-            "Size": block_count * block_size,
-            "PartitionTypeGuid": "",
-            "PartitionTypeName": part_type or "Apple 分区",
-            "PartitionName": name,
-            "DriveLetter": "",
-            "Type": "APM",
-            "IsHidden": False,
-            "IsSystem": False,
-            "IsBoot": False,
-            "NoDefaultDriveLetter": False,
-            "IsReadOnly": False,
-            "IsOffline": False,
-            "_geometry_source": "Apple Partition Map",
-        })
-    return partitions, "Apple Partition Map（APM）"
+    parsed = parse_apm(raw_disk, int(disk_size_bytes))
+    if parsed is None:
+        return None
+    return parsed["partitions"], parsed["style"]
 
 
 def _detect_partition_table(
@@ -458,13 +435,15 @@ def _detect_partition_table(
             gpt["metadata"],
         )
 
-    apm = _parse_apm(raw_disk, first)
+    from .partition.tables.apm import parse_apm
+
+    apm = parse_apm(raw_disk, disk_size_bytes)
     if apm is not None:
         return (
-            apm[1],
-            apm[0],
-            "Apple Partition Map 原始扇区",
-            {"geometry_verified": False, "warnings": ["APM geometry validation is not complete"]},
+            apm["style"],
+            apm["partitions"],
+            "APM Driver Descriptor Record 与分区映射表",
+            apm["metadata"],
         )
 
     from .partition.tables.mbr import parse_mbr
