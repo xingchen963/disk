@@ -161,6 +161,44 @@ class PartitionValidationStatusTests(unittest.TestCase):
             self.assertEqual(page._layout, {})
         finally:
             page.close()
+\n
+    def test_partition_workspace_displays_disk_serial_and_sector_sizes(self):
+        page = PartitionManagerPage()
+        try:
+            device = SimpleNamespace(
+                model="ST3000DM 001-1ER166",
+                name="PhysicalDrive2",
+                serial="BB3931010220",
+                capacity_bytes=3_000_592_982_016,
+                windows_disk_number=2,
+                partition_style="GPT",
+                bus_type="USB",
+                logical_sector_size=512,
+                physical_sector_size=4096,
+            )
+            page.set_loading(0, device)
+            loading_identity = page.device_identity.text()
+            self.assertIn("HD2", loading_identity)
+            self.assertIn("BB3931010220", loading_identity)
+            self.assertIn("512 字节", loading_identity)
+            self.assertIn("4096 字节", loading_identity)
+            self.assertIn("USB", loading_identity)
+
+            page.set_disk_data(0, device, {
+                "disk_size": device.capacity_bytes,
+                "partition_table_style": "GPT",
+                "logical_sector_size": 512,
+                "geometry_verified": True,
+                "partitions": [],
+            })
+            final_identity = page.device_identity.text()
+            self.assertIn("BB3931010220", final_identity)
+            self.assertIn("4096 字节", final_identity)
+
+            page.clear_disk()
+            self.assertIn("序列号：未提供", page.device_identity.text())
+        finally:
+            page.close()
 
 
 if __name__ == "__main__":
