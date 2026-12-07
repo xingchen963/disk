@@ -88,6 +88,18 @@ class MainWindowConstructionTests(unittest.TestCase):
         finally:
             window.close()
 
+    def test_drive_letter_is_centered_inside_largest_color_block(self):
+        bounds = PartitionMap.label_segment_bounds
+
+        # Occupied area is slightly larger: center the label in orange.
+        self.assertEqual(bounds(100, 700, 360), (100, 360))
+
+        # Free area is larger: center the label in ivory.
+        self.assertEqual(bounds(100, 700, 280), (380, 420))
+
+        # Unknown usage has one continuous light-gray block.
+        self.assertEqual(bounds(100, 70, None), (100, 70))
+
     def test_partition_map_uses_colors_by_space_state(self):
         window = MainWindow()
         try:
