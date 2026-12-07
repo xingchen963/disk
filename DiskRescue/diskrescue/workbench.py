@@ -558,20 +558,9 @@ class MainWindow(QMainWindow):
         self.disk_summary.setWordWrap(True)
         right_layout.addWidget(self.disk_summary)
 
-        self.partition_capacity_summary = QLabel("磁盘总容量：等待读取")
-        self.partition_capacity_summary.setObjectName("subtleText")
-        self.partition_capacity_summary.setWordWrap(True)
-        right_layout.addWidget(self.partition_capacity_summary)
-
         self.partition_map = PartitionMap()
-        self.partition_map.setMinimumHeight(122)
-        self.partition_map.setMaximumHeight(145)
+        self.partition_map.setFixedHeight(44)
         right_layout.addWidget(self.partition_map)
-
-        self.partition_legend = QLabel("选择左侧磁盘查看分区；选择分区查看详细参数。")
-        self.partition_legend.setWordWrap(True)
-        self.partition_legend.setObjectName("subtleText")
-        right_layout.addWidget(self.partition_legend)
 
         self.detail_tabs = QTabWidget()
         self.detail_tabs.setDocumentMode(True)
@@ -1388,24 +1377,7 @@ class MainWindow(QMainWindow):
         total = int(layout.get("disk_size") or getattr(device, "capacity_bytes", 0) or 0)
         if total <= 0:
             total = sum(max(int(part.get("Size") or 0), 0) for part in parts)
-
-        allocated = sum(max(int(part.get("Size") or 0), 0) for part in parts)
-        unallocated = max(total - allocated, 0)
         self.partition_map.set_data(parts, total)
-
-        summary = (
-            f"磁盘总容量：{human_bytes(total)}　"
-            f"已分配：{human_bytes(allocated)}　"
-            f"未分配：{human_bytes(unallocated)}"
-        )
-        if allocated > total > 0:
-            summary += "　警告：分区容量合计超过磁盘容量，需检查分区表是否重叠。"
-        self.partition_capacity_summary.setText(summary)
-        self.partition_legend.setText(
-            f"分区 {len(parts)} 个 · 彩色为已用空间，白色为分区可用空间，"
-            "深灰为未分配空间，浅灰表示空间使用情况未知。"
-            "极小分区按最小可视宽度显示，实际容量以分区表为准。"
-        )
 
     def _populate_partition_tree(self, layout):
         if self.current_device_index is None:
@@ -2401,8 +2373,6 @@ class MainWindow(QMainWindow):
     def _clear_workbench(self):
         self.disk_summary.setText("正在读取所选磁盘……")
         self.partition_map.set_data([], 0)
-        self.partition_capacity_summary.setText("磁盘总容量：正在读取……")
-        self.partition_legend.setText("正在读取分区信息……")
         self.partition_table.setRowCount(0)
         self.details.setRowCount(0)
         self._reset_file_browser("正在读取文件系统信息……")
