@@ -1,7 +1,7 @@
 import struct
 import unittest
 
-from diskrescue.disk_layout import (\n    MBR_TYPE_NAMES, _detect_partition_table, _parse_mbr,\n    _reconcile_partition_sources,\n)
+from diskrescue.disk_layout import MBR_TYPE_NAMES, _detect_partition_table, _parse_mbr, _reconcile_partition_sources
 from diskrescue.partition.tables.mbr import parse_mbr
 
 
