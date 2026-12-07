@@ -9,13 +9,10 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
-    QMenu,
     QPushButton,
     QSplitter,
-    QToolButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -58,13 +55,10 @@ class PartitionManagerPage(QWidget):
         header.addWidget(self.back_button)
         root.addLayout(header)
 
-        # Action catalogue: UI entries are visible, but remain disabled until
-        # their complete table/filesystem/platform backend passes safety review.
+        # Common layout actions remain visible as a single untitled toolbar row.
+        # Every action is also listed in the top-level Partition menu.
         self.operation_buttons = {}
-        # Only common layout actions stay visible on the page. Less frequently
-        # used data/maintenance actions are flattened into the main menu.
-        self.operation_groups = {
-            "分区布局": [
+        self.layout_operations = [
                 ("保存分区", "提交并写入操作队列中的分区更改；目前尚无写入事务后端。"),
                 ("快速分区", "按预设方案初始化分区表并创建多个分区；会重写磁盘布局。"),
                 ("建新分区", "在未分配空间创建一个分区。"),
@@ -72,8 +66,7 @@ class PartitionManagerPage(QWidget):
                 ("合并分区", "合并相邻分区；需要文件系统收缩、移动或扩容支持。"),
                 ("分拆分区", "收缩现有文件系统并把剩余空间建立为新分区。"),
                 ("扩容分区", "使用相邻未分配空间扩大分区及其文件系统。"),
-            ],
-        }
+        ]
         self.menu_operations = [
             (
                 "格式化分区",
@@ -125,49 +118,25 @@ class PartitionManagerPage(QWidget):
             "分拆分区": "文件系统收缩及分区表写入后端尚未接入",
             "扩容分区": "文件系统扩容及分区表写入后端尚未接入",
         }
-        for group_title, actions in self.operation_groups.items():
-            group = QGroupBox(group_title)
-            row = QHBoxLayout(group)
-            row.setContentsMargins(7, 5, 7, 5)
-            row.setSpacing(5)
-            for label, description in actions:
-                button = QPushButton(label)
-                button.setObjectName("partitionOperationButton")
-                button.setEnabled(False)
-                button.setToolTip(
-                    f"{description}\\n当前不可用：{unavailable_reasons[label]}"
-                )
-                self.operation_buttons[label] = button
-                row.addWidget(button)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(5)
+        for label, description in self.layout_operations:
+            button = QPushButton(label)
+            button.setObjectName("partitionOperationButton")
+            button.setEnabled(False)
+            button.setToolTip(
+                f"{description}\\n当前不可用：{unavailable_reasons[label]}"
+            )
+            self.operation_buttons[label] = button
+            row.addWidget(button)
+        row.addStretch(1)
+        root.addLayout(row)
 
-            # Keep secondary actions inside the same toolbar row, aligned to
-            # the right-hand blank area shown in the partition workspace.
-            row.addStretch(1)
-            self.secondary_operations_menu = QMenu("其他分区操作", self)
-            self.menu_operation_actions = {}
-            for label, description, unavailable_reason in self.menu_operations:
-                action = self.secondary_operations_menu.addAction(label)
-                action.setEnabled(False)
-                action.setToolTip(
-                    f"{description}\\n当前不可用：{unavailable_reason}"
-                )
-                self.menu_operation_actions[label] = action
-
-            self.secondary_operations_button = QToolButton()
-            self.secondary_operations_button.setObjectName("partitionOperationButton")
-            self.secondary_operations_button.setText("其他分区操作")
-            self.secondary_operations_button.setToolButtonStyle(
-                Qt.ToolButtonStyle.ToolButtonTextOnly
-            )
-            self.secondary_operations_button.setPopupMode(
-                QToolButton.ToolButtonPopupMode.InstantPopup
-            )
-            self.secondary_operations_button.setMenu(self.secondary_operations_menu)
-            self.secondary_operations_button.setToolTip(
-                "打开较少使用的分区数据、属性与维护操作"
-            )
-            row.addWidget(self.secondary_operations_button)
-            root.addWidget(group)
+        self.partition_menu_operations = [
+            (label, description, unavailable_reasons[label])
+            for label, description in self.layout_operations
+        ] + list(self.menu_operations)
 
         self.disk_summary = QLabel("请选择一块磁盘")
         self.disk_summary.setObjectName("diskSummary")
