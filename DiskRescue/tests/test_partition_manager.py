@@ -149,6 +149,8 @@ class PartitionManagerCoreTests(unittest.TestCase):
         self.assertEqual(result.plan.operation, OperationType.SPLIT)
         self.assertEqual(result.plan.target_start_bytes, 2*MIB)
         self.assertEqual(result.plan.target_size_bytes, MIB)
+        self.assertEqual(result.plan.metadata["new_partition_number"], 3)
+        self.assertIn("expected_layout_fingerprint", result.plan.metadata)
         self.assertTrue(any("shrink" in warning for warning in result.plan.warnings))
 
     def test_split_requires_available_gpt_partition_entry(self):

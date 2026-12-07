@@ -96,7 +96,8 @@ def plan_create(layout, size_bytes, start_bytes=None, role=PartitionRole.DATA, n
         OperationType.CREATE, layout.disk.device_path, f"Create GPT partition {number} ({size_bytes} bytes)",
         target_start_bytes=start_bytes, target_size_bytes=size_bytes,
         warnings=("Plan only: GPT serialization and write transaction are not implemented.",),
-        metadata={"partition_number": number, "role": role.value, "name": name, "disk_serial": layout.disk.serial},
+        metadata={"partition_number": number, "role": role.value, "name": name, "disk_serial": layout.disk.serial,
+                  "expected_layout_fingerprint": layout.layout_fingerprint},
     ))
 
 def plan_delete(layout, partition_number):
@@ -115,7 +116,8 @@ def plan_delete(layout, partition_number):
         source_partition_numbers=(partition_number,), target_start_bytes=part.start_bytes,
         target_size_bytes=part.size_bytes,
         warnings=("Removing a partition-table entry does not securely erase or recover its data.",),
-        metadata={"disk_serial": layout.disk.serial},
+        metadata={"disk_serial": layout.disk.serial,
+                  "expected_layout_fingerprint": layout.layout_fingerprint},
     ))
 
 def plan_merge(layout, first_number, second_number):
@@ -145,7 +147,8 @@ def plan_merge(layout, first_number, second_number):
         warnings=("Plan only: filesystem shrink/move/expand is required before a table write.",
                   "Back up user data and validate filesystem metadata before execution."),
         metadata={"retained_partition": left.number, "removed_partition": right.number,
-                  "disk_serial": layout.disk.serial},
+                  "disk_serial": layout.disk.serial,
+                  "expected_layout_fingerprint": layout.layout_fingerprint},
     ))
 
 def plan_copy(source_layout, source_partition_number, target_layout, target_start_bytes, target_size_bytes=None):
@@ -181,9 +184,16 @@ def plan_copy(source_layout, source_partition_number, target_layout, target_star
         f"Copy partition {source_partition_number} to {target_layout.disk.device_path}",
         source_partition_numbers=(source_partition_number,), target_start_bytes=target_start_bytes,
         target_size_bytes=size, warnings=tuple(warnings),
-        metadata={"source_device_path": source_layout.disk.device_path, "source_serial": source_layout.disk.serial,
-                  "source_start_bytes": source.start_bytes, "source_size_bytes": source.size_bytes,
-                  "filesystem": source.filesystem, "disk_serial": target_layout.disk.serial,\n                  "source_layout_fingerprint": source_layout.layout_fingerprint,\n                  "target_layout_fingerprint": target_layout.layout_fingerprint},
+        metadata={
+            "source_device_path": source_layout.disk.device_path,
+            "source_serial": source_layout.disk.serial,
+            "source_start_bytes": source.start_bytes,
+            "source_size_bytes": source.size_bytes,
+            "filesystem": source.filesystem,
+            "disk_serial": target_layout.disk.serial,
+            "source_layout_fingerprint": source_layout.layout_fingerprint,
+            "target_layout_fingerprint": target_layout.layout_fingerprint,
+        },
     ))
 
 def plan_resize(layout, partition_number, new_size_bytes):
@@ -212,7 +222,8 @@ def plan_resize(layout, partition_number, new_size_bytes):
         source_partition_numbers=(partition_number,), target_start_bytes=part.start_bytes,
         target_size_bytes=new_size_bytes,
         warnings=("Filesystem-specific grow backend must be coordinated with the partition-table update.",),
-        metadata={"disk_serial": layout.disk.serial},
+        metadata={"disk_serial": layout.disk.serial,
+                  "expected_layout_fingerprint": layout.layout_fingerprint},
     ))
 
 def plan_split(layout, partition_number, retained_size_bytes, new_partition_name=""):
@@ -255,9 +266,16 @@ def plan_split(layout, partition_number, retained_size_bytes, new_partition_name
         source_partition_numbers=(partition_number,), target_start_bytes=new_start, target_size_bytes=new_size,
         warnings=("Plan only: shrink the existing filesystem before changing its partition boundary.",
                   "The new partition requires a separate filesystem creation or migration step."),
-        metadata={"retained_partition": partition_number, "retained_size_bytes": retained_size_bytes,
-                  "new_partition_size_bytes": new_size, "new_partition_name": new_partition_name,
-                  "filesystem": part.filesystem, "disk_serial": layout.disk.serial},
+        metadata={
+            "retained_partition": partition_number,
+            "retained_size_bytes": retained_size_bytes,
+            "new_partition_size_bytes": new_size,
+            "new_partition_name": new_partition_name,
+            "new_partition_number": new_partition_number,
+            "filesystem": part.filesystem,
+            "disk_serial": layout.disk.serial,
+            "expected_layout_fingerprint": layout.layout_fingerprint,
+        },
     ))
 
 @dataclass
