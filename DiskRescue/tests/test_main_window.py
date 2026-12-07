@@ -80,22 +80,28 @@ class MainWindowConstructionTests(unittest.TestCase):
                 "隐藏/取消隐藏分区", "修改分区参数",
                 "修改卷标/卷序列号", "备份分区表", "修复分区表",
             ]
+            page = window.partition_manager_page
             self.assertEqual(
-                [action.text() for action in window.partition_operations_menu.actions()],
+                [action.text() for action in page.secondary_operations_menu.actions()],
                 menu_expected,
             )
-            self.assertEqual(
-                window.partition_operations_menu.title(),
-                "其他分区操作(&P)",
+            self.assertEqual(page.secondary_operations_button.text(), "其他分区操作")
+            self.assertIs(
+                page.secondary_operations_button.menu(),
+                page.secondary_operations_menu,
             )
-            self.assertEqual(set(window.partition_menu_actions), set(menu_expected))
+            self.assertEqual(set(page.menu_operation_actions), set(menu_expected))
             self.assertTrue(
                 all(not action.isEnabled()
-                    for action in window.partition_menu_actions.values())
+                    for action in page.menu_operation_actions.values())
             )
             self.assertIn(
                 "不会修改物理硬盘或 USB 设备序列号",
-                window.partition_menu_actions["修改卷标/卷序列号"].toolTip(),
+                page.menu_operation_actions["修改卷标/卷序列号"].toolTip(),
+            )
+            self.assertFalse(
+                any(action.text().startswith("其他分区操作")
+                    for action in window.menuBar().actions())
             )
         finally:
             window.close()
