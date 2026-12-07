@@ -173,6 +173,8 @@ class DeviceInventoryWorker(QThread):
                         unique_id=str(row.get("UniqueId") or row.get("Guid") or ""),
                         pnp_device_id=str(row.get("PNPDeviceID") or row.get("Path") or row.get("Location") or ""),
                         inventory_key=key,
+                        logical_sector_size=int(row.get("LogicalSectorSize") or 0),
+                        physical_sector_size=int(row.get("PhysicalSectorSize") or 0),
                         smart_error="SMART 识别失败；仍可读取分区信息。",
                     ))
             self.inventory_ready.emit(rows, added_devices)
@@ -357,6 +359,8 @@ class MainWindow(QMainWindow):
                 device.operational_status = str(row.get("OperationalStatus") or device.operational_status or "")
                 device.is_offline = bool(row.get("IsOffline"))
                 device.is_read_only = bool(row.get("IsReadOnly"))
+                device.logical_sector_size = int(row.get("LogicalSectorSize") or 0)
+                device.physical_sector_size = int(row.get("PhysicalSectorSize") or 0)
                 if row.get("IsBoot") is not None:
                     device.is_boot = bool(row.get("IsBoot"))
                 if row.get("IsSystem") is not None:
