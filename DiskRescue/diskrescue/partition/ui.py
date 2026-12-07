@@ -77,7 +77,7 @@ class PartitionManagerPage(QWidget):
             "分区属性与维护": [
                 ("隐藏/取消隐藏分区", "修改分区类型或属性以控制系统中的可见性；具体能力取决于分区表和操作系统。"),
                 ("修改分区参数", "修改分区类型、GUID、名称、标志及其他分区属性。"),
-                ("设置卷标及序列号", "修改文件系统卷标和卷序列号；不是修改物理硬盘序列号。"),
+                ("修改卷标/卷序列号", "修改文件系统卷标和文件系统卷序列号；不会修改物理硬盘或 USB 设备序列号。"),
                 ("备份分区表", "仅备份 GPT/MBR/APM 等分区表元数据，不备份分区内文件内容。"),
                 ("修复分区表", "检测并修复损坏或不一致的分区表；必须先备份并通过修复校验。"),
             ],
@@ -95,7 +95,7 @@ class PartitionManagerPage(QWidget):
             "备份分区": "分区镜像、校验及恢复后端尚未接入",
             "隐藏/取消隐藏分区": "各分区表与操作系统的属性适配尚未接入",
             "修改分区参数": "分区表属性序列化后端尚未接入",
-            "设置卷标及序列号": "各文件系统元数据修改后端尚未接入",
+            "修改卷标/卷序列号": "各文件系统元数据修改后端尚未接入",
             "备份分区表": "分区表备份/恢复模块尚未接入",
             "修复分区表": "分区表修复模块尚未完成安全验收",
         }
@@ -190,12 +190,26 @@ class PartitionManagerPage(QWidget):
 
     def _set_device_identity(self, device):
         if device is None:
-            self.device_identity.setText("磁盘编号：未关联 · 序列号：未提供")
+            self.device_identity.setText(
+                "磁盘编号：未关联\nWindows 报告序列号：未提供 · SMART 硬盘序列号：未提供"
+            )
             return
 
         disk_number = getattr(device, "windows_disk_number", None)
         disk_label = f"HD{disk_number}" if disk_number is not None else "未关联"
-        serial = str(getattr(device, "serial", "") or "").strip() or "未提供"
+        windows_serial = str(getattr(device, "windows_serial", "") or "").strip()
+        smart_serial = str(getattr(device, "smart_serial", "") or "").strip()
+        legacy_serial = str(getattr(device, "serial", "") or "").strip()
+        if windows_serial:
+            windows_serial_text = f"Windows 报告序列号：{windows_serial}"
+        else:
+            windows_serial_text = "Windows 报告序列号：未提供"
+        if smart_serial:
+            smart_serial_text = f"SMART 硬盘序列号：{smart_serial}"
+        elif not windows_serial and legacy_serial:
+            smart_serial_text = f"设备序列号（来源未区分）：{legacy_serial}"
+        else:
+            smart_serial_text = "SMART 硬盘序列号：未提供"
         logical_sector = int(getattr(device, "logical_sector_size", 0) or 0)
         physical_sector = int(getattr(device, "physical_sector_size", 0) or 0)
         logical_label = f"{logical_sector:,} 字节" if logical_sector > 0 else "未提供"
@@ -206,7 +220,8 @@ class PartitionManagerPage(QWidget):
             or "未知"
         )
         self.device_identity.setText(
-            f"磁盘编号：{disk_label}  ·  序列号：{serial}\n"
+            f"磁盘编号：{disk_label}\n"
+            f"{windows_serial_text}  ·  {smart_serial_text}\n"
             f"逻辑扇区：{logical_label}  ·  物理扇区：{physical_label}  ·  接口：{bus}"
         )
 
