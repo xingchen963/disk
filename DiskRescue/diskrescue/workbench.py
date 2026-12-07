@@ -591,29 +591,6 @@ class MainWindow(QMainWindow):
             self._on_partition_manager_disk_selected
         )
 
-        # Secondary partition actions live in one flat top-level menu so the
-        # partition workspace keeps only its frequently used layout row.
-        help_menu_action = next(
-            (item for item in self.menuBar().actions() if item.text().startswith("帮助")),
-            None,
-        )
-        self.partition_operations_menu = QMenu("其他分区操作(&P)", self)
-        if help_menu_action is not None:
-            self.menuBar().insertMenu(
-                help_menu_action, self.partition_operations_menu
-            )
-        else:
-            self.menuBar().addMenu(self.partition_operations_menu)
-        self.partition_menu_actions = {}
-        for label, description, unavailable_reason in self.partition_manager_page.menu_operations:
-            action = QAction(label, self)
-            action.setEnabled(False)
-            action.setToolTip(
-                f"{description}\n当前不可用：{unavailable_reason}"
-            )
-            self.partition_operations_menu.addAction(action)
-            self.partition_menu_actions[label] = action
-
         self.workspace_stack = QStackedWidget(self)
         self.workspace_stack.addWidget(self.workbench_page)
         self.workspace_stack.addWidget(self.partition_manager_page)
