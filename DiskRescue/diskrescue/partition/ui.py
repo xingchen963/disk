@@ -120,6 +120,11 @@ class PartitionManagerPage(QWidget):
         self.disk_summary.setObjectName("diskSummary")
         root.addWidget(self.disk_summary)
 
+        self.device_identity = QLabel("磁盘编号：未关联 · 序列号：未提供")
+        self.device_identity.setObjectName("subtleText")
+        self.device_identity.setWordWrap(True)
+        root.addWidget(self.device_identity)
+
         self.partition_map = PartitionMap()
         root.addWidget(self.partition_map)
 
@@ -183,6 +188,28 @@ class PartitionManagerPage(QWidget):
         self.operation_status.setObjectName("subtleText")
         root.addWidget(self.operation_status)
 
+    def _set_device_identity(self, device):
+        if device is None:
+            self.device_identity.setText("磁盘编号：未关联 · 序列号：未提供")
+            return
+
+        disk_number = getattr(device, "windows_disk_number", None)
+        disk_label = f"HD{disk_number}" if disk_number is not None else "未关联"
+        serial = str(getattr(device, "serial", "") or "").strip() or "未提供"
+        logical_sector = int(getattr(device, "logical_sector_size", 0) or 0)
+        physical_sector = int(getattr(device, "physical_sector_size", 0) or 0)
+        logical_label = f"{logical_sector:,} 字节" if logical_sector > 0 else "未提供"
+        physical_label = f"{physical_sector:,} 字节" if physical_sector > 0 else "未提供"
+        bus = (
+            getattr(device, "bus_type", "")
+            or getattr(device, "protocol", "")
+            or "未知"
+        )
+        self.device_identity.setText(
+            f"磁盘编号：{disk_label}  ·  序列号：{serial}\n"
+            f"逻辑扇区：{logical_label}  ·  物理扇区：{physical_label}  ·  接口：{bus}"
+        )
+
     def set_inventory(self, devices, selected_index=None):
         """Refresh the disk selector without causing an unnecessary disk read."""
         self._devices = list(devices or [])
@@ -214,6 +241,7 @@ class PartitionManagerPage(QWidget):
             self._current_disk_index = None
             self._layout = {}
             self.disk_summary.setText("请选择一块磁盘")
+            self._set_device_identity(None)
             self.partition_table.setRowCount(0)
             self.details.setRowCount(0)
             self.detail_hint.setText("选择上方分区查看详细信息")
@@ -233,6 +261,7 @@ class PartitionManagerPage(QWidget):
     def set_loading(self, disk_index, device):
         self._current_disk_index = disk_index
         self._layout = {}
+        self._set_device_identity(device)
         self.disk_summary.setText(
             f"{device.model or device.name} · 正在读取分区信息……"
         )
@@ -260,6 +289,7 @@ class PartitionManagerPage(QWidget):
             f"{device.model or device.name} · {human_bytes(total)} · "
             f"{style} · {len(parts)} 个分区"
         )
+        self._set_device_identity(device)
         self.partition_map.set_data(parts, total)
         self.partition_table.setRowCount(len(parts))
 
@@ -362,6 +392,7 @@ class PartitionManagerPage(QWidget):
         self._current_disk_index = None
         self._layout = {}
         self.disk_summary.setText("请选择一块磁盘")
+        self._set_device_identity(None)
         self.partition_map.set_data([], 0)
         self.partition_table.setRowCount(0)
         self.details.setRowCount(0)
