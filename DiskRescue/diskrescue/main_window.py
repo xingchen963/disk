@@ -119,6 +119,7 @@ class PartitionMap(QWidget):
     UNALLOCATED_COLOR = "#626B76"  # Gray: disk space outside all partitions
     UNKNOWN_COLOR = "#B8BEC7"    # Light gray: usage could not be determined
     LABEL_COLOR = "#20252B"
+    PARTITION_SEPARATOR_COLOR = "#000000"
     EFI_GUID = "C12A7328F81F11D2BA4B00A0C93EC93B"
     MSR_GUID = "E3C9E3160B5C4DB8817DF92DF00215AE"
     BASIC_GUID = "EBD0A0A2B9E5443387C068B6B72699C7"
@@ -186,6 +187,14 @@ class PartitionMap(QWidget):
         return cls.UNKNOWN_COLOR, cls.UNKNOWN_COLOR
 
     @staticmethod
+    def partition_label_font(base_font):
+        """Return the shared bold font used for drive letters and capacities."""
+        font = QFont(base_font)
+        font.setPointSize(12)
+        font.setBold(True)
+        return font
+
+    @staticmethod
     def label_segment_bounds(x, segment_width, used_width=None):
         """Place a drive label inside the largest visible color block."""
         width = max(0, int(segment_width))
@@ -241,17 +250,15 @@ class PartitionMap(QWidget):
                     x + used_w, bar.top(), seg_w - used_w, bar.height(),
                     QColor(free_color)
                 )
-                if 0 < used_w < seg_w:
-                    painter.setPen(QPen(QColor("#3d4a59"), 1))
-                    painter.drawLine(x + used_w, bar.top(), x + used_w, bar.bottom())
-                    painter.setPen(Qt.PenStyle.NoPen)
             else:
                 painter.fillRect(
                     x, bar.top(), seg_w, bar.height(), QColor(self.UNKNOWN_COLOR)
                 )
 
             if index > 0:
-                painter.setPen(QPen(QColor("#d6deea"), 1))
+                # A divider belongs only between two physical partitions.
+                # Occupied/free color transitions inside one partition stay seamless.
+                painter.setPen(QPen(QColor(self.PARTITION_SEPARATOR_COLOR), 2))
                 painter.drawLine(x, bar.top(), x, bar.bottom())
                 painter.setPen(Qt.PenStyle.NoPen)
 
@@ -269,10 +276,9 @@ class PartitionMap(QWidget):
                 )
                 painter.setPen(QColor(self.LABEL_COLOR))
 
-                drive_font = QFont(painter.font())
-                drive_font.setPointSize(12)
-                drive_font.setBold(True)
-                painter.setFont(drive_font)
+                # Use one shared font for both the drive letter and capacity.
+                label_font = self.partition_label_font(painter.font())
+                painter.setFont(label_font)
                 drive_rect = QRect(
                     content_rect.left(),
                     content_rect.top(),
@@ -286,10 +292,6 @@ class PartitionMap(QWidget):
                 )
 
                 capacity_text = partition_capacity_text(part)
-                capacity_font = QFont(painter.font())
-                capacity_font.setPointSize(12)
-                capacity_font.setBold(False)
-                painter.setFont(capacity_font)
                 capacity_text_width = painter.fontMetrics().horizontalAdvance(
                     capacity_text
                 )
