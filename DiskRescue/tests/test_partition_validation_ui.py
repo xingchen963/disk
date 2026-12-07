@@ -104,5 +104,64 @@ class PartitionValidationStatusTests(unittest.TestCase):
             page.close()
 
 
+    def test_loading_and_empty_layout_clear_previous_partition_hint(self):
+        page = PartitionManagerPage()
+        try:
+            device = SimpleNamespace(
+                model="Test USB disk",
+                name="PhysicalDrive2",
+                capacity_bytes=32 * 1024 * 1024 * 1024,
+                partition_style="GPT",
+                windows_disk_number=2,
+            )
+            good_layout = {
+                "disk_size": device.capacity_bytes,
+                "partition_table_style": "GPT",
+                "geometry_verified": True,
+                "logical_sector_size": 512,
+                "partitions": [
+                    {
+                        "PartitionNumber": 1,
+                        "Offset": 2048 * 512,
+                        "Size": 1024 * 1024,
+                        "PartitionName": "EFI",
+                    }
+                ],
+            }
+            page.set_disk_data(0, device, good_layout)
+            self.assertIn("分区 1", page.detail_hint.text())
+
+            page.set_loading(1, device)
+            self.assertEqual(page.detail_hint.text(), "正在读取分区信息……")
+            self.assertEqual(page.partition_table.rowCount(), 0)
+            self.assertEqual(page.details.rowCount(), 0)
+            self.assertEqual(page._layout, {})
+
+            failed_layout = {
+                "disk_size": 0,
+                "partition_table_style": "RAW",
+                "geometry_verified": False,
+                "partition_warnings": ["raw disk read failed"],
+                "partitions": [],
+            }
+            page.set_disk_data(1, device, failed_layout)
+            self.assertEqual(
+                page.detail_hint.text(),
+                "当前没有可显示的分区详情",
+            )
+            self.assertEqual(page.partition_table.rowCount(), 0)
+            self.assertEqual(page.details.rowCount(), 0)
+            self.assertIn("raw disk read failed", page.operation_status.text())
+
+            page.set_inventory([device], selected_index=99)
+            self.assertEqual(
+                page.detail_hint.text(),
+                "选择上方分区查看详细信息",
+            )
+            self.assertEqual(page._layout, {})
+        finally:
+            page.close()
+
+
 if __name__ == "__main__":
     unittest.main()
