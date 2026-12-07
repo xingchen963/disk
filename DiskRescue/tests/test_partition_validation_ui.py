@@ -161,7 +161,7 @@ class PartitionValidationStatusTests(unittest.TestCase):
             self.assertEqual(page._layout, {})
         finally:
             page.close()
-\n
+
     def test_partition_workspace_displays_disk_serial_and_sector_sizes(self):
         page = PartitionManagerPage()
         try:
