@@ -32,6 +32,8 @@ class Device:
     inventory_key: str = ""
     logical_sector_size: int = 0
     physical_sector_size: int = 0
+    windows_serial: str = ""
+    smart_serial: str = ""
 
 
 def can_safely_eject_device(device: Any) -> tuple[bool, str]:
@@ -261,6 +263,8 @@ def discover_devices() -> list[Device]:
             model=model,
             serial=(match.serial if match and match.serial else serial_win),
             capacity_bytes=capacity,
+            windows_serial=serial_win,
+            smart_serial=(match.serial if match and match.serial else ""),
             cached_payload=match.cached_payload if match else None,
             windows_disk_number=number,
             partition_style=str(disk.get("PartitionStyle") or "Unknown"),
@@ -332,6 +336,7 @@ def discover_device_from_windows_disk(disk: dict[str, Any]) -> Device:
         model=str(disk.get("FriendlyName") or disk.get("Model") or f"Physical Disk {number}"),
         serial=str(disk.get("SerialNumber") or ""),
         capacity_bytes=int(disk.get("Size") or 0),
+        windows_serial=str(disk.get("SerialNumber") or ""),
         windows_disk_number=number,
         partition_style=str(disk.get("PartitionStyle") or "Unknown"),
         bus_type=str(disk.get("BusType") or ""),
@@ -356,7 +361,8 @@ def discover_device_from_windows_disk(disk: dict[str, Any]) -> Device:
         payload = read_smart(device)
         device.cached_payload = payload
         device.model = str(payload.get("model_name") or payload.get("product") or device.model)
-        device.serial = str(payload.get("serial_number") or device.serial)
+        device.smart_serial = str(payload.get("serial_number") or "")
+        device.serial = device.smart_serial or device.serial
         device.capacity_bytes = int(
             payload.get("user_capacity", {}).get("bytes")
             or payload.get("nvme_total_capacity")
