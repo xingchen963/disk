@@ -50,12 +50,23 @@ class PartitionTableTests(unittest.TestCase):
 
         entry = memoryview(disk.data)[512:1024]
         entry[:2] = b"PM"
-        struct.pack_into(">I", entry, 4, 1)
-        struct.pack_into(">II", entry, 8, 64, 512)
+        struct.pack_into(">I", entry, 4, 2)
+        struct.pack_into(">II", entry, 8, 1, 2)
+        map_name = b"Partition map"
+        map_type = b"Apple_partition_map"
+        entry[16:16 + len(map_name)] = map_name
+        entry[48:48 + len(map_type)] = map_type
+        struct.pack_into(">I", entry, 88, 0x33)
+
+        data_entry = memoryview(disk.data)[1024:1536]
+        data_entry[:2] = b"PM"
+        struct.pack_into(">I", data_entry, 4, 2)
+        struct.pack_into(">II", data_entry, 8, 64, 512)
         name = b"Macintosh"
         part_type = b"Apple_HFS"
-        entry[16:16 + len(name)] = name
-        entry[48:48 + len(part_type)] = part_type
+        data_entry[16:16 + len(name)] = name
+        data_entry[48:48 + len(part_type)] = part_type
+        struct.pack_into(">I", data_entry, 88, 0x33)
 
         parsed = _parse_apm(disk, bytes(first))
         self.assertIsNotNone(parsed)
