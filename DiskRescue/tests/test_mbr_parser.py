@@ -146,6 +146,38 @@ class MBRParserTests(unittest.TestCase):
         self.assertEqual(style, "MBR")
         self.assertEqual(len(partitions), 1)
 
+    def test_unmatched_windows_partition_disables_verified_geometry(self):
+        raw = [{
+            "PartitionNumber": 1, "Offset": 1024 * 1024,
+            "Size": 8 * 1024 * 1024, "PartitionTypeName": "Linux",
+        }]
+        windows = [
+            {
+                "PartitionNumber": 1, "Offset": 1024 * 1024,
+                "Size": 8 * 1024 * 1024, "DriveLetter": "D",
+            },
+            {
+                "PartitionNumber": 2, "Offset": 16 * 1024 * 1024,
+                "Size": 4 * 1024 * 1024, "DriveLetter": "E",
+            },
+        ]
+        metadata = {"geometry_verified": True, "warnings": []}
+        parts, result_metadata = _reconcile_partition_sources(raw, windows, metadata)
+        self.assertEqual(len(parts), 2)
+        self.assertFalse(result_metadata["geometry_verified"])
+        self.assertTrue(any("could not be matched" in item
+                            for item in result_metadata["warnings"]))
+
+    def test_windows_only_partitions_cannot_be_marked_as_raw_verified(self):
+        windows = [{
+            "PartitionNumber": 1, "Offset": 1024 * 1024,
+            "Size": 8 * 1024 * 1024, "DriveLetter": "D",
+        }]
+        metadata = {"geometry_verified": True, "warnings": []}
+        parts, result_metadata = _reconcile_partition_sources([], windows, metadata)
+        self.assertEqual(len(parts), 1)
+        self.assertFalse(result_metadata["geometry_verified"])
+
     def test_detector_propagates_verified_mbr_geometry(self):
         disk = self.make_two_logical_partition_disk()
         style, partitions, source, metadata = _detect_partition_table(

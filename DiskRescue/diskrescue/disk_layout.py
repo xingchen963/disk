@@ -667,6 +667,36 @@ def _merge_windows_partition(raw_part: dict[str, Any], windows_parts: list[dict[
     return merged
 
 
+
+def _reconcile_partition_sources(
+    raw_parts: list[dict[str, Any]],
+    windows_parts: list[dict[str, Any]],
+    table_metadata: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Merge Windows volume metadata without silently trusting unmatched geometry."""
+    metadata = dict(table_metadata)
+    metadata["warnings"] = list(table_metadata.get("warnings", []))
+    if not raw_parts:
+        parts = [dict(item) for item in windows_parts]
+        unmatched = parts
+    else:
+        remaining_windows = [dict(item) for item in windows_parts]
+        parts = [
+            _merge_windows_partition(part, remaining_windows)
+            for part in raw_parts
+        ]
+        unmatched = remaining_windows
+        parts.extend(remaining_windows)
+
+    if unmatched:
+        metadata["geometry_verified"] = False
+        metadata["warnings"].append(
+            "Windows Storage API returned partition entries that could not be matched "
+            "to the raw partition-table parse; safe geometry verification is disabled"
+        )
+    return parts, metadata
+
+
 def get_disk_layout(
     serial: str,
     model: str = "",
@@ -729,12 +759,9 @@ def get_disk_layout(
     raw_disk = _RawDisk(number)
     try:
         table_style, raw_parts, table_source, table_metadata = _detect_partition_table(raw_disk, selected)
-        if not raw_parts:
-            parts = [dict(part) for part in windows_parts]
-        else:
-            remaining_windows = [dict(part) for part in windows_parts]
-            parts = [_merge_windows_partition(part, remaining_windows) for part in raw_parts]
-            parts.extend(remaining_windows)
+        parts, table_metadata = _reconcile_partition_sources(
+            raw_parts, windows_parts, table_metadata
+        )
 
         disk_size = _as_int(selected.get("Size"))
         for part in parts:
