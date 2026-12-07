@@ -99,6 +99,64 @@ class MainWindowConstructionTests(unittest.TestCase):
         finally:
             window.close()
 
+    def test_health_workspace_displays_windows_and_smart_serials_separately(self):
+        window = MainWindow()
+        try:
+            device = SimpleNamespace(
+                model="ST3000DM 001-1ER166",
+                name=r"\\.\PhysicalDrive2",
+                serial="Z503RJ3B",
+                windows_serial="BB3931010220",
+                smart_serial="Z503RJ3B",
+                capacity_bytes=3_000_592_982_016,
+                windows_disk_number=2,
+                protocol="ATA",
+                bus_type="USB",
+            )
+            payload = {
+                "model_name": "ST3000DM 001-1ER166",
+                "serial_number": "Z503RJ3B",
+                "firmware_version": "CC26",
+                "smart_status": {"passed": True},
+                "ata_smart_attributes": {"table": []},
+            }
+
+            window._populate_smart(payload, "", device)
+
+            self.assertEqual(
+                window.smart_windows_serial.text(),
+                "Windows 报告序列号：BB3931010220",
+            )
+            self.assertEqual(
+                window.smart_serial.text(),
+                "SMART 硬盘序列号：Z503RJ3B",
+            )
+
+            window._show_disk_properties(
+                device,
+                payload,
+                {"disk_number": 2, "disk_size": device.capacity_bytes,
+                 "logical_sector_size": 512, "physical_sector_size": 4096},
+            )
+            property_rows = {
+                window.details.item(row, 0).text(): window.details.item(row, 1).text()
+                for row in range(window.details.rowCount())
+            }
+            self.assertEqual(property_rows["Windows 报告序列号"], "BB3931010220")
+            self.assertEqual(property_rows["SMART 硬盘序列号"], "Z503RJ3B")
+
+            window._clear_workbench()
+            self.assertEqual(
+                window.smart_windows_serial.text(),
+                "Windows 报告序列号：设备未提供",
+            )
+            self.assertEqual(
+                window.smart_serial.text(),
+                "SMART 硬盘序列号：设备未提供",
+            )
+        finally:
+            window.close()
+
     def test_partition_and_property_panels_are_vertically_resizable(self):
         window = MainWindow()
         try:
