@@ -597,12 +597,13 @@ class MainWindow(QMainWindow):
             (item for item in self.menuBar().actions() if item.text().startswith("帮助")),
             None,
         )
+        self.partition_operations_menu = QMenu("其他分区操作(&P)", self)
         if help_menu_action is not None:
-            self.partition_operations_menu = self.menuBar().insertMenu(
-                help_menu_action, "其他分区操作(&P)"
+            self.menuBar().insertMenu(
+                help_menu_action, self.partition_operations_menu
             )
         else:
-            self.partition_operations_menu = self.menuBar().addMenu("其他分区操作(&P)")
+            self.menuBar().addMenu(self.partition_operations_menu)
         self.partition_menu_actions = {}
         for label, description, unavailable_reason in self.partition_manager_page.menu_operations:
             action = QAction(label, self)
