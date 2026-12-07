@@ -165,7 +165,7 @@ class MBRParserTests(unittest.TestCase):
     def test_ebr_loop_is_detected_and_never_verified(self):
         disk = self.make_disk()
         self.write_mbr_entry(disk, 0, 0x0F, 1000, 3000)
-        self.write_ebr(disk, 1000, 0x83, 1, 100, 0x0F, 1000, 3000)
+        self.write_ebr(disk, 1000, 0x83, 1, 100, 0x0F, 1000, 2000)
         self.write_ebr(disk, 2000, 0x83, 1, 100, 0x0F, 0, 3000)
         parsed = parse_mbr(disk, self.SECTOR, len(disk.data), MBR_TYPE_NAMES)
         self.assertFalse(parsed["metadata"]["geometry_verified"])
@@ -224,7 +224,8 @@ class MBRParserTests(unittest.TestCase):
         disk = self.make_disk()
         self.write_mbr_entry(disk, 0, 0x0F, 1000, 3000)
         self.write_ebr(disk, 1000)
-        self.write_entry(disk.data[1000 * self.SECTOR:(1000 + 1) * self.SECTOR], 2, 0x83, 1, 50)
+        ebr_view = memoryview(disk.data)[1000 * self.SECTOR:(1000 + 1) * self.SECTOR]
+        self.write_entry(ebr_view, 2, 0x83, 1, 50)
         parsed = parse_mbr(disk, self.SECTOR, len(disk.data), MBR_TYPE_NAMES)
         self.assertFalse(parsed["metadata"]["geometry_verified"])
         self.assertTrue(any("unsupported entry slot 3" in item
