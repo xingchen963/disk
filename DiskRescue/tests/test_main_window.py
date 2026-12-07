@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPalette
-from PySide6.QtWidgets import QApplication, QTreeWidgetItem
+from PySide6.QtWidgets import QApplication, QLabel, QTreeWidgetItem
 
 from diskrescue.workbench import MainWindow, USER_ROLE
 from diskrescue.main_window import PartitionMap, partition_capacity_text
@@ -63,7 +63,8 @@ class MainWindowConstructionTests(unittest.TestCase):
     def test_partition_manager_lists_requested_operations_as_disabled_until_backends_exist(self):
         window = MainWindow()
         try:
-            buttons = window.partition_manager_page.operation_buttons
+            page = window.partition_manager_page
+            buttons = page.operation_buttons
             layout_expected = [
                 "保存分区", "快速分区", "建新分区", "删除分区",
                 "合并分区", "分拆分区", "扩容分区",
@@ -75,7 +76,6 @@ class MainWindowConstructionTests(unittest.TestCase):
             self.assertEqual(set(buttons), set(layout_expected))
             self.assertTrue(all(not button.isEnabled() for button in buttons.values()))
 
-            page = window.partition_manager_page
             visible_labels = [label.text() for label in page.findChildren(QLabel)]
             self.assertNotIn("分区布局", visible_labels)
             self.assertFalse(hasattr(page, "secondary_operations_button"))
