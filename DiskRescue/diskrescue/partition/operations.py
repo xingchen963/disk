@@ -183,7 +183,7 @@ def plan_copy(source_layout, source_partition_number, target_layout, target_star
         target_size_bytes=size, warnings=tuple(warnings),
         metadata={"source_device_path": source_layout.disk.device_path, "source_serial": source_layout.disk.serial,
                   "source_start_bytes": source.start_bytes, "source_size_bytes": source.size_bytes,
-                  "filesystem": source.filesystem, "disk_serial": target_layout.disk.serial},
+                  "filesystem": source.filesystem, "disk_serial": target_layout.disk.serial,\n                  "source_layout_fingerprint": source_layout.layout_fingerprint,\n                  "target_layout_fingerprint": target_layout.layout_fingerprint},
     ))
 
 def plan_resize(layout, partition_number, new_size_bytes):
@@ -226,6 +226,22 @@ def plan_split(layout, partition_number, retained_size_bytes, new_partition_name
         return PlanResult(None, ("protected system/reserved/recovery partition cannot be split generically",))
     if _is_mounted(part):
         return PlanResult(None, ("partition must be safely unmounted before split planning",))
+    if layout.table_type is not PartitionTableType.GPT:
+        return PlanResult(None, (
+            f"split planning for {layout.table_type.value} requires its dedicated allocator",
+        ))
+    if layout.max_partition_entries is None:
+        return PlanResult(None, ("GPT partition entry capacity has not been read",))
+    if len(layout.partitions) >= layout.max_partition_entries:
+        return PlanResult(None, ("GPT partition entry array is full",))
+    used_numbers = {item.number for item in layout.partitions}
+    new_partition_number = next(
+        (number for number in range(1, layout.max_partition_entries + 1)
+         if number not in used_numbers),
+        None,
+    )
+    if new_partition_number is None:
+        return PlanResult(None, ("no free GPT partition entry is available",))
     sector = layout.disk.logical_sector_size
     if not _aligned(retained_size_bytes, sector):
         return PlanResult(None, ("retained size must be sector-aligned",))

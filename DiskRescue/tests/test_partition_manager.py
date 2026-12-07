@@ -49,7 +49,12 @@ class PartitionManagerCoreTests(unittest.TestCase):
             [(x.start_bytes, x.size_bytes) for x in self.layout.free_extents()],
             [(5*MIB, 4*MIB)],
         )
-        self.assertEqual(self.make_layout().free_extents(), [])
+        empty = self.make_layout()
+        empty.metadata_extents.append(FreeExtent(4*MIB, MIB))
+        self.assertEqual(
+            [(x.start_bytes, x.size_bytes) for x in empty.free_extents()],
+            [(MIB, 3*MIB), (5*MIB, 4*MIB)],
+        )
 
     def test_layout_rejects_duplicate_numbers_and_overlaps(self):
         layout = self.make_layout(partitions=[
@@ -145,6 +150,24 @@ class PartitionManagerCoreTests(unittest.TestCase):
         self.assertEqual(result.plan.target_start_bytes, 2*MIB)
         self.assertEqual(result.plan.target_size_bytes, MIB)
         self.assertTrue(any("shrink" in warning for warning in result.plan.warnings))
+
+    def test_split_requires_available_gpt_partition_entry(self):
+        layout = self.make_layout()
+        layout.max_partition_entries = 2
+        self.assertFalse(plan_split(layout, 1, MIB).valid)
+        mbr_layout = self.make_layout(table_type=PartitionTableType.MBR, partitions=[
+            Partition(1, MIB, 2*MIB, PartitionTableType.MBR, filesystem="NTFS"),
+        ])
+        self.assertFalse(plan_split(mbr_layout, 1, MIB).valid)
+
+    def test_layout_fingerprint_changes_when_partition_geometry_changes(self):
+        before = self.layout.layout_fingerprint
+        changed = self.make_layout(partitions=[
+            Partition(1, MIB, MIB, PartitionTableType.GPT, filesystem="NTFS"),
+            Partition(2, 2*MIB, 3*MIB, PartitionTableType.GPT, filesystem="NTFS"),
+        ])
+        self.assertNotEqual(before, changed.layout_fingerprint)
+        self.assertEqual(before, self.layout.layout_fingerprint)
 
     def test_split_blocks_mounted_partition(self):
         layout = self.make_layout(partitions=[

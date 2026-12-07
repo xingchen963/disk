@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
+import hashlib
+import json
 
 class PartitionTableType(str, Enum):
     GPT="gpt"; MBR="mbr"; APM="apm"; BSD_DISKLABEL="bsd_disklabel"
@@ -127,3 +129,40 @@ class PartitionLayout:
     @property
     def effective_usable_end_bytes(self):
         return self.disk.size_bytes if self.usable_end_bytes is None else self.usable_end_bytes
+
+    @property
+    def layout_fingerprint(self) -> str:
+        """Stable digest used to detect stale layouts before future write operations."""
+        payload = {
+            "disk_identity": self.disk.identity_key,
+            "disk_size_bytes": self.disk.size_bytes,
+            "logical_sector_size": self.disk.logical_sector_size,
+            "physical_sector_size": self.disk.physical_sector_size,
+            "table_type": self.table_type.value,
+            "usable_start_bytes": self.usable_start_bytes,
+            "usable_end_bytes": self.effective_usable_end_bytes,
+            "metadata_extents": sorted(
+                (item.start_bytes, item.size_bytes) for item in self.metadata_extents
+            ),
+            "geometry_verified": self.geometry_verified,
+            "partitions": [
+                {
+                    "number": item.number,
+                    "start_bytes": item.start_bytes,
+                    "size_bytes": item.size_bytes,
+                    "table_type": item.table_type.value,
+                    "role": item.role.value,
+                    "type_id": item.type_id,
+                    "unique_id": item.unique_id,
+                    "name": item.name,
+                    "filesystem": item.filesystem,
+                    "flags": sorted(item.flags),
+                    "attributes": item.attributes,
+                }
+                for item in sorted(self.partitions, key=lambda part: part.number)
+            ],
+        }
+        encoded = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), default=str
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()

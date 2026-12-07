@@ -31,6 +31,10 @@ def validate_layout(layout: PartitionLayout) -> list[str]:
         if part.number in seen_numbers:
             errors.append(f"duplicate partition number: {part.number}")
         seen_numbers.add(part.number)
+        if layout.max_partition_entries is not None and part.number > layout.max_partition_entries:
+            errors.append(
+                f"partition {part.number}: number exceeds table entry capacity"
+            )
         if part.table_type is not layout.table_type:
             errors.append(f"partition {part.number}: partition-table type does not match layout")
         try:
