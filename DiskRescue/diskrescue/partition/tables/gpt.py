@@ -288,6 +288,7 @@ def parse_gpt(
     mbr = raw_disk.read(0, min(sector_size, 512))
     protective_entries = []
     hybrid_entries = []
+    expected_protective_size = min(total_lbas - 1, 0xFFFFFFFF)
     if len(mbr) >= 512 and mbr[510:512] == b"\x55\xAA":
         for slot in range(4):
             entry = mbr[446 + slot * 16:462 + slot * 16]
@@ -295,12 +296,12 @@ def parse_gpt(
             if part_type == 0:
                 continue
             if part_type == 0xEE:
-                start_lba = struct.unpack_from("<I", entry, 8)[0]
-                if start_lba == 1:
+                start_lba, sector_count = struct.unpack_from("<II", entry, 8)
+                if start_lba == 1 and sector_count == expected_protective_size:
                     protective_entries.append(slot)
             else:
                 hybrid_entries.append(slot)
-    protective_mbr_valid = bool(protective_entries)
+    protective_mbr_valid = len(protective_entries) == 1
     protective_mbr_hybrid = protective_mbr_valid and bool(hybrid_entries)
 
     signature_found = primary_signature or backup_signature or protective_mbr_valid

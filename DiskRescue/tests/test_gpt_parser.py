@@ -182,6 +182,14 @@ class GPTParserTests(unittest.TestCase):
         self.assertFalse(parsed["metadata"]["geometry_verified"])
         self.assertEqual(len(parsed["partitions"]), 1)
 
+    def test_invalid_protective_mbr_length_blocks_write_verification(self):
+        disk = self.make_disk()
+        struct.pack_into("<I", disk.data, 446 + 12, 0)
+        parsed = parse_gpt(disk, self.SECTOR, len(disk.data), _guid_name)
+        self.assertFalse(parsed["metadata"]["protective_mbr_valid"])
+        self.assertFalse(parsed["metadata"]["geometry_verified"])
+        self.assertEqual(len(parsed["partitions"]), 1)
+
     def test_different_primary_and_backup_partition_arrays_are_not_write_safe(self):
         disk = self.make_disk()
         backup_entry = self.BACKUP_ENTRIES_LBA * self.SECTOR
