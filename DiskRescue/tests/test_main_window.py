@@ -66,7 +66,7 @@ class MainWindowConstructionTests(unittest.TestCase):
         finally:
             window.close()
 
-    def test_partition_capacity_summary_and_map_are_populated(self):
+    def test_compact_partition_map_is_populated_without_explanation_labels(self):
         window = MainWindow()
         try:
             device = SimpleNamespace(capacity_bytes=1_000_000)
@@ -80,10 +80,10 @@ class MainWindowConstructionTests(unittest.TestCase):
             window._populate_disk_map(layout, device)
             self.assertEqual(window.partition_map.total, 1_000_000)
             self.assertEqual(len(window.partition_map.parts), 2)
-            summary = window.partition_capacity_summary.text()
-            self.assertIn("磁盘总容量：1.00 MB", summary)
-            self.assertIn("已分配：900.00 KB", summary)
-            self.assertIn("未分配：100.00 KB", summary)
+            self.assertEqual(window.partition_map.minimumHeight(), 44)
+            self.assertEqual(window.partition_map.maximumHeight(), 44)
+            self.assertFalse(hasattr(window, "partition_capacity_summary"))
+            self.assertFalse(hasattr(window, "partition_legend"))
         finally:
             window.close()
 
