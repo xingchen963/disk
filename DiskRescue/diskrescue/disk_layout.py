@@ -369,54 +369,23 @@ def _mbr_partition(index: int, part_type: int, start_lba: int, sectors: int, sec
     }
 
 
-def _parse_mbr(raw_disk, sector_size: int, first_sector: bytes) -> tuple[list[dict[str, Any]], str] | None:
-    if len(first_sector) < 512 or first_sector[510:512] != b"\x55\xAA":
+def _parse_mbr(
+    raw_disk,
+    sector_size: int,
+    first_sector: bytes,
+) -> tuple[list[dict[str, Any]], str] | None:
+    """Compatibility wrapper around the strict MBR/EBR parser."""
+    from .partition.tables.mbr import parse_mbr
+
+    disk_size_bytes = getattr(raw_disk, "size_bytes", None)
+    if disk_size_bytes is None and hasattr(raw_disk, "data"):
+        disk_size_bytes = len(raw_disk.data)
+    if not disk_size_bytes:
         return None
-    partitions = []
-    extended_bases = []
-    for slot in range(4):
-        entry = first_sector[446 + slot * 16:462 + slot * 16]
-        boot, part_type = entry[0], entry[4]
-        start_lba, sectors = struct.unpack_from("<II", entry, 8)
-        if part_type == 0 or sectors == 0:
-            continue
-        if part_type in {0x05, 0x0F, 0x85}:
-            extended_bases.append(start_lba)
-            continue
-        if part_type == 0xEE:
-            continue
-        partitions.append(_mbr_partition(slot + 1, part_type, start_lba, sectors, sector_size, boot))
-
-    # Follow the Extended Boot Record chain so logical partitions are not omitted.
-    logical_number = 5
-    for base_lba in extended_bases:
-        current_lba = base_lba
-        visited = set()
-        for _ in range(128):
-            if current_lba in visited:
-                break
-            visited.add(current_lba)
-            ebr = raw_disk.read(current_lba * sector_size, 512)
-            if len(ebr) < 512 or ebr[510:512] != b"\x55\xAA":
-                break
-            first = ebr[446:462]
-            ptype = first[4]
-            relative, sectors = struct.unpack_from("<II", first, 8)
-            if ptype and sectors:
-                partitions.append(_mbr_partition(
-                    logical_number, ptype, current_lba + relative, sectors, sector_size, first[0]
-                ))
-                logical_number += 1
-            link = ebr[462:478]
-            link_type = link[4]
-            next_relative, next_sectors = struct.unpack_from("<II", link, 8)
-            if link_type not in {0x05, 0x0F, 0x85} or next_sectors == 0:
-                break
-            current_lba = base_lba + next_relative
-
-    if any(first_sector[446 + slot * 16 + 4] == 0xEE for slot in range(4)):
-        return partitions, "GPT（保护 MBR 存在，但 GPT 头未读取成功）"
-    return partitions, "MBR"
+    parsed = parse_mbr(raw_disk, sector_size, int(disk_size_bytes), MBR_TYPE_NAMES)
+    if parsed is None:
+        return None
+    return parsed["partitions"], parsed["style"]
 
 
 def _parse_apm(raw_disk, first_sector: bytes) -> tuple[list[dict[str, Any]], str] | None:
@@ -498,13 +467,15 @@ def _detect_partition_table(
             {"geometry_verified": False, "warnings": ["APM geometry validation is not complete"]},
         )
 
-    mbr = _parse_mbr(raw_disk, sector_size, first)
+    from .partition.tables.mbr import parse_mbr
+
+    mbr = parse_mbr(raw_disk, sector_size, disk_size_bytes, MBR_TYPE_NAMES)
     if mbr is not None:
         return (
-            mbr[1],
-            mbr[0],
-            "MBR 原始分区表",
-            {"geometry_verified": False, "warnings": ["MBR/EBR geometry validation is not complete"]},
+            mbr["style"],
+            mbr["partitions"],
+            "MBR 主分区表与 EBR 逻辑分区链",
+            mbr["metadata"],
         )
 
     for probe in (first[0x1C0:0x1C4], first[0x40:0x44], first[0x80:0x84]):
