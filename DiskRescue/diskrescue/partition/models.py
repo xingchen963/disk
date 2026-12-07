@@ -15,9 +15,13 @@ class PartitionRole(str, Enum):
     RECOVERY="recovery"; DATA="data"; SWAP="swap"; LVM="lvm"; RAID="raid"; UNKNOWN="unknown"
 
 class OperationType(str, Enum):
-    CREATE="create"; DELETE="delete"; RESIZE="resize"; MOVE="move"; MERGE="merge"; COPY="copy"
-    FORMAT="format"; CHANGE_TYPE="change_type"; CHANGE_LABEL="change_label"; SET_FLAG="set_flag"
-    BACKUP_TABLE="backup_table"; RESTORE_TABLE="restore_table"; REPAIR_TABLE="repair_table"
+    APPLY_CHANGES="apply_changes"
+    QUICK_PARTITION="quick_partition"
+    CREATE="create"; DELETE="delete"; RESIZE="resize"; MOVE="move"; MERGE="merge"; SPLIT="split"; COPY="copy"
+    FORMAT="format"; CHANGE_TYPE="change_type"; CHANGE_LABEL="change_label"
+    SET_VOLUME_SERIAL="set_volume_serial"; HIDE="hide"; UNHIDE="unhide"; SET_FLAG="set_flag"
+    BACKUP_PARTITION="backup_partition"; BACKUP_TABLE="backup_table"
+    RESTORE_TABLE="restore_table"; REPAIR_TABLE="repair_table"
     CLONE_DISK="clone_disk"; SEARCH_LOST="search_lost"
 
 class OperationStatus(str, Enum):

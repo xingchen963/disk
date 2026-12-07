@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -54,27 +55,65 @@ class PartitionManagerPage(QWidget):
         header.addWidget(self.back_button)
         root.addLayout(header)
 
+        # Action catalogue: UI entries are visible, but remain disabled until
+        # their complete table/filesystem/platform backend passes safety review.
         self.operation_buttons = {}
-        operation_row = QHBoxLayout()
-        operation_row.setSpacing(5)
-        unavailable = {
-            "新建分区": "分区表写入后端尚未完成",
-            "删除分区": "分区表写入后端尚未完成",
-            "合并分区": "文件系统移动与扩容后端尚未完成",
-            "复制分区": "分区克隆后端尚未完成",
-            "调整大小": "文件系统缩放后端尚未完成",
-            "格式化": "文件系统格式化后端尚未完成",
-            "备份分区表": "分区表备份模块尚未接入",
-            "修复分区表": "修复模块尚未完成安全验收",
+        self.operation_groups = {
+            "分区布局": [
+                ("保存分区", "提交并写入操作队列中的分区更改；目前尚无写入事务后端。"),
+                ("快速分区", "按预设方案初始化分区表并创建多个分区；会重写磁盘布局。"),
+                ("建新分区", "在未分配空间创建一个分区。"),
+                ("删除分区", "删除分区表项；不等同于安全擦除分区内容。"),
+                ("合并分区", "合并相邻分区；需要文件系统收缩、移动或扩容支持。"),
+                ("分拆分区", "收缩现有文件系统并把剩余空间建立为新分区。"),
+                ("扩容分区", "使用相邻未分配空间扩大分区及其文件系统。"),
+            ],
+            "分区数据": [
+                ("格式化分区", "在选定分区创建新的文件系统；原有文件数据将被破坏。"),
+                ("复制分区", "将分区内容克隆到另一处空闲目标空间或另一块磁盘。"),
+                ("备份分区", "备份分区内容为镜像/映像文件；不同于仅备份分区表。"),
+            ],
+            "分区属性与维护": [
+                ("隐藏/取消隐藏分区", "修改分区类型或属性以控制系统中的可见性；具体能力取决于分区表和操作系统。"),
+                ("修改分区参数", "修改分区类型、GUID、名称、标志及其他分区属性。"),
+                ("设置卷标及序列号", "修改文件系统卷标和卷序列号；不是修改物理硬盘序列号。"),
+                ("备份分区表", "仅备份 GPT/MBR/APM 等分区表元数据，不备份分区内文件内容。"),
+                ("修复分区表", "检测并修复损坏或不一致的分区表；必须先备份并通过修复校验。"),
+            ],
         }
-        for label, tooltip in unavailable.items():
-            button = QPushButton(label)
-            button.setEnabled(False)
-            button.setToolTip(tooltip)
-            self.operation_buttons[label] = button
-            operation_row.addWidget(button)
-        operation_row.addStretch(1)
-        root.addLayout(operation_row)
+        unavailable_reasons = {
+            "保存分区": "操作队列与安全写入事务尚未接入",
+            "快速分区": "分区表序列化和批量创建后端尚未接入",
+            "建新分区": "分区表写入后端尚未接入",
+            "删除分区": "分区表写入后端尚未接入",
+            "合并分区": "文件系统收缩/移动/扩容及数据迁移后端尚未接入",
+            "分拆分区": "文件系统收缩及分区表写入后端尚未接入",
+            "扩容分区": "文件系统扩容及分区表写入后端尚未接入",
+            "格式化分区": "文件系统格式化后端尚未接入",
+            "复制分区": "块级克隆/文件级迁移后端尚未接入",
+            "备份分区": "分区镜像、校验及恢复后端尚未接入",
+            "隐藏/取消隐藏分区": "各分区表与操作系统的属性适配尚未接入",
+            "修改分区参数": "分区表属性序列化后端尚未接入",
+            "设置卷标及序列号": "各文件系统元数据修改后端尚未接入",
+            "备份分区表": "分区表备份/恢复模块尚未接入",
+            "修复分区表": "分区表修复模块尚未完成安全验收",
+        }
+        for group_title, actions in self.operation_groups.items():
+            group = QGroupBox(group_title)
+            row = QHBoxLayout(group)
+            row.setContentsMargins(7, 5, 7, 5)
+            row.setSpacing(5)
+            for label, description in actions:
+                button = QPushButton(label)
+                button.setObjectName("partitionOperationButton")
+                button.setEnabled(False)
+                button.setToolTip(
+                    f"{description}\\n当前不可用：{unavailable_reasons[label]}"
+                )
+                self.operation_buttons[label] = button
+                row.addWidget(button)
+            row.addStretch(1)
+            root.addWidget(group)
 
         self.disk_summary = QLabel("请选择一块磁盘")
         self.disk_summary.setObjectName("diskSummary")

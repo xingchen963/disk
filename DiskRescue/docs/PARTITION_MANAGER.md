@@ -38,3 +38,18 @@
 
 ## 当前首阶段交付
 只实现统一模型、字节级几何校验和创建/删除/合并/复制/扩容计划；不接真实磁盘写入。任何没有对应分区表/文件系统/平台后端的操作必须明确阻止。
+
+
+## Partition action catalogue and semantics
+The partition workspace exposes these planned actions, grouped by purpose. Until a tested backend is available, buttons are intentionally disabled:
+- **Layout:** 保存分区 (apply/commit queued changes), 快速分区 (apply a preset layout), 建新分区, 删除分区, 合并分区, 分拆分区, 扩容分区.
+- **Data:** 格式化分区, 复制分区, 备份分区.
+- **Properties and maintenance:** 隐藏/取消隐藏分区, 修改分区参数, 设置卷标及序列号, 备份分区表, 修复分区表.
+
+Important distinctions:
+- “保存分区” commits a reviewed operation queue to disk; it is not a file-save command.
+- “备份分区” stores partition contents (image/backup); “备份分区表” stores only partition-table metadata.
+- “快速分区” is a preset partition-layout workflow, not quick-format.
+- “合并分区” may be an in-place filesystem-aware merge only for supported adjacent layouts; otherwise it must be a clearly labelled data-migration workflow.
+- “分拆分区” requires filesystem shrinking before the partition-table boundary is reduced.
+- “设置卷标及序列号” changes filesystem volume metadata, not the physical disk's hardware serial number.
