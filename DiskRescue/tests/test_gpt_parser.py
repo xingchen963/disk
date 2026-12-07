@@ -107,6 +107,9 @@ class GPTParserTests(unittest.TestCase):
         partitions, style = parsed
         self.assertEqual(style, "GPT")
         self.assertEqual(len(partitions), 1)
+        self.assertEqual(partitions[0]["PartitionTypeName"], "Linux 文件系统分区")
+        self.assertEqual(partitions[0]["PartitionName"], "Linux root")
+        self.assertEqual(partitions[0]["Offset"], 2048 * self.SECTOR)
 
     def test_primary_header_crc_failure_falls_back_to_backup_but_is_not_write_safe(self):
         disk = self.make_disk()

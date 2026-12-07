@@ -24,30 +24,6 @@ class MemoryDisk:
 
 
 class PartitionTableTests(unittest.TestCase):
-    def test_gpt_linux_partition_entry(self):
-        disk = MemoryDisk(512 * 4096)
-        header = memoryview(disk.data)[512:1024]
-        header[:8] = b"EFI PART"
-        struct.pack_into("<Q", header, 72, 2)
-        struct.pack_into("<I", header, 80, 128)
-        struct.pack_into("<I", header, 84, 128)
-
-        entry_offset = 2 * 512
-        entry = memoryview(disk.data)[entry_offset:entry_offset + 128]
-        entry[:16] = uuid.UUID("0FC63DAF-8483-4772-8E79-3D69D8477DE4").bytes_le
-        entry[16:32] = uuid.uuid4().bytes_le
-        struct.pack_into("<Q", entry, 32, 2048)
-        struct.pack_into("<Q", entry, 40, 4095)
-        entry[56:56 + len("Linux root".encode("utf-16le"))] = "Linux root".encode("utf-16le")
-
-        parsed = _parse_gpt(disk, 512)
-        self.assertIsNotNone(parsed)
-        partitions, style = parsed
-        self.assertEqual(style, "GPT")
-        self.assertEqual(len(partitions), 1)
-        self.assertEqual(partitions[0]["PartitionTypeName"], "Linux 文件系统分区")
-        self.assertEqual(partitions[0]["Offset"], 2048 * 512)
-        self.assertEqual(partitions[0]["PartitionName"], "Linux root")
 
     def test_mbr_partition_entry(self):
         disk = MemoryDisk(512 * 8192)
