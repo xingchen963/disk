@@ -329,53 +329,24 @@ def _guid_name(raw_guid: bytes) -> tuple[str, str]:
     return guid, GPT_TYPE_NAMES.get(compact, GPT_TYPE_NAMES.get(guid, f"未知 GPT 类型 {guid}"))
 
 
-def _parse_gpt(raw_disk, sector_size: int) -> tuple[list[dict[str, Any]], str] | None:
-    for header_offset in sorted({512, max(512, sector_size)}):
-        header = raw_disk.read(header_offset, max(512, sector_size))
-        if len(header) < 92 or header[:8] != b"EFI PART":
-            continue
-        entries_lba = struct.unpack_from("<Q", header, 72)[0]
-        entry_count = struct.unpack_from("<I", header, 80)[0]
-        entry_size = struct.unpack_from("<I", header, 84)[0]
-        if not (0 < entry_count <= 4096 and 128 <= entry_size <= 4096):
-            return [], "GPT（分区表参数异常）"
-        table_bytes = min(entry_count * entry_size, 8 * 1024 * 1024)
-        table = raw_disk.read(entries_lba * sector_size, table_bytes)
-        partitions = []
-        actual_count = min(entry_count, len(table) // entry_size)
-        for index in range(actual_count):
-            entry = table[index * entry_size:(index + 1) * entry_size]
-            type_raw = entry[:16]
-            if type_raw == b"\x00" * 16:
-                continue
-            type_guid, type_name = _guid_name(type_raw)
-            first_lba = struct.unpack_from("<Q", entry, 32)[0]
-            last_lba = struct.unpack_from("<Q", entry, 40)[0]
-            attributes = struct.unpack_from("<Q", entry, 48)[0]
-            if last_lba < first_lba:
-                continue
-            name_bytes = entry[56:min(entry_size, 128)]
-            name = name_bytes.decode("utf-16le", errors="ignore").rstrip("\x00").strip()
-            partitions.append({
-                "PartitionNumber": index + 1,
-                "Offset": first_lba * sector_size,
-                "Size": (last_lba - first_lba + 1) * sector_size,
-                "PartitionTypeGuid": type_guid,
-                "PartitionTypeName": type_name,
-                "PartitionName": name,
-                "GptAttributes": attributes,
-                "DriveLetter": "",
-                "Type": "GPT",
-                "IsHidden": bool(attributes & (1 << 62)),
-                "IsSystem": False,
-                "IsBoot": False,
-                "NoDefaultDriveLetter": bool(attributes & (1 << 63)),
-                "IsReadOnly": bool(attributes & (1 << 60)),
-                "IsOffline": False,
-                "_geometry_source": "GPT 原始分区表",
-            })
-        return partitions, "GPT"
-    return None
+def _parse_gpt(
+    raw_disk,
+    sector_size: int,
+    disk_size_bytes: int | None = None,
+) -> tuple[list[dict[str, Any]], str] | None:
+    """Compatibility wrapper for the strict primary/backup GPT parser."""
+    from .partition.tables.gpt import parse_gpt
+
+    if disk_size_bytes is None:
+        disk_size_bytes = getattr(raw_disk, "size_bytes", None)
+        if disk_size_bytes is None and hasattr(raw_disk, "data"):
+            disk_size_bytes = len(raw_disk.data)
+    if not disk_size_bytes:
+        return None
+    parsed = parse_gpt(raw_disk, sector_size, int(disk_size_bytes), _guid_name)
+    if parsed is None:
+        return None
+    return parsed["partitions"], parsed["style"]
 
 
 def _mbr_partition(index: int, part_type: int, start_lba: int, sectors: int, sector_size: int, boot: int = 0) -> dict[str, Any]:
@@ -491,35 +462,81 @@ def _parse_apm(raw_disk, first_sector: bytes) -> tuple[list[dict[str, Any]], str
     return partitions, "Apple Partition Map（APM）"
 
 
-def _detect_partition_table(raw_disk, disk_row: dict[str, Any]) -> tuple[str, list[dict[str, Any]], str]:
+def _detect_partition_table(
+    raw_disk, disk_row: dict[str, Any]
+) -> tuple[str, list[dict[str, Any]], str, dict[str, Any]]:
     sector_size = _as_int(disk_row.get("LogicalSectorSize"), 512)
     if not (512 <= sector_size <= 65536):
         sector_size = 512
+    disk_size_bytes = _as_int(disk_row.get("Size"))
     first = raw_disk.read(0, max(4096, sector_size))
     if not first:
-        return str(disk_row.get("PartitionStyle") or "未知"), [], raw_disk.error or "无法读取原始磁盘扇区"
+        return (
+            str(disk_row.get("PartitionStyle") or "未知"),
+            [],
+            raw_disk.error or "无法读取原始磁盘扇区",
+            {"geometry_verified": False, "warnings": ["raw disk read failed"]},
+        )
 
-    gpt = _parse_gpt(raw_disk, sector_size)
+    from .partition.tables.gpt import parse_gpt
+
+    gpt = parse_gpt(raw_disk, sector_size, disk_size_bytes, _guid_name)
     if gpt is not None:
-        return gpt[1], gpt[0], "原始磁盘 GPT 表头与分区项"
+        return (
+            gpt["style"],
+            gpt["partitions"],
+            "GPT 主/备份表、Header CRC32 和分区项数组 CRC32",
+            gpt["metadata"],
+        )
+
     apm = _parse_apm(raw_disk, first)
     if apm is not None:
-        return apm[1], apm[0], "Apple Partition Map 原始扇区"
+        return (
+            apm[1],
+            apm[0],
+            "Apple Partition Map 原始扇区",
+            {"geometry_verified": False, "warnings": ["APM geometry validation is not complete"]},
+        )
+
     mbr = _parse_mbr(raw_disk, sector_size, first)
     if mbr is not None:
-        return mbr[1], mbr[0], "MBR 原始分区表"
+        return (
+            mbr[1],
+            mbr[0],
+            "MBR 原始分区表",
+            {"geometry_verified": False, "warnings": ["MBR/EBR geometry validation is not complete"]},
+        )
 
-    # Identify common legacy labels without pretending to parse their partition geometry.
     for probe in (first[0x1C0:0x1C4], first[0x40:0x44], first[0x80:0x84]):
         if probe in {b"\x57\x45\x56\x82", b"\x82\x56\x45\x57"}:
-            return "BSD Disklabel（已识别，分区解析待实现）", [], "BSD disklabel 签名"
+            return (
+                "BSD Disklabel（已识别，分区解析待实现）",
+                [],
+                "BSD disklabel 签名",
+                {"geometry_verified": False, "warnings": ["BSD Disklabel parser not implemented"]},
+            )
     if len(first) >= 510 and first[508:510] in {b"\xDA\xBE", b"\xBE\xDA"}:
-        return "Solaris VTOC（已识别，分区解析待实现）", [], "Solaris VTOC 签名"
+        return (
+            "Solaris VTOC（已识别，分区解析待实现）",
+            [],
+            "Solaris VTOC 签名",
+            {"geometry_verified": False, "warnings": ["Solaris VTOC parser not implemented"]},
+        )
 
     windows_style = str(disk_row.get("PartitionStyle") or "RAW")
     if windows_style.upper() == "RAW":
-        return "RAW / 未识别", [], "Windows 与原始扇区均未识别常见分区表"
-    return windows_style, [], "Windows Storage API"
+        return (
+            "RAW / 未识别",
+            [],
+            "Windows 与原始扇区均未识别常见分区表",
+            {"geometry_verified": False, "warnings": []},
+        )
+    return (
+        windows_style,
+        [],
+        "Windows Storage API",
+        {"geometry_verified": False, "warnings": ["native parser unavailable"]},
+    )
 
 
 def _detect_filesystem(data: bytes, partition_type_name: str = "") -> tuple[str, str] | None:
@@ -740,7 +757,7 @@ def get_disk_layout(
 
     raw_disk = _RawDisk(number)
     try:
-        table_style, raw_parts, table_source = _detect_partition_table(raw_disk, selected)
+        table_style, raw_parts, table_source, table_metadata = _detect_partition_table(raw_disk, selected)
         if not raw_parts:
             parts = [dict(part) for part in windows_parts]
         else:
@@ -819,6 +836,12 @@ def get_disk_layout(
             "partition_style": str(selected.get("PartitionStyle") or ""),
             "partition_table_style": table_style,
             "partition_table_source": table_source,
+            "partition_table_metadata": table_metadata,
+            "geometry_verified": bool(table_metadata.get("geometry_verified")),
+            "usable_start_bytes": table_metadata.get("usable_start_bytes"),
+            "usable_end_bytes": table_metadata.get("usable_end_bytes"),
+            "metadata_extents": table_metadata.get("metadata_extents", []),
+            "partition_warnings": table_metadata.get("warnings", []),
             "disk_size": disk_size,
             "logical_sector_size": _as_int(selected.get("LogicalSectorSize"), 512),
             "physical_sector_size": _as_int(selected.get("PhysicalSectorSize"), 512),
