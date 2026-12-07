@@ -168,7 +168,9 @@ class PartitionValidationStatusTests(unittest.TestCase):
             device = SimpleNamespace(
                 model="ST3000DM 001-1ER166",
                 name="PhysicalDrive2",
-                serial="BB3931010220",
+                serial="Z503RJ3B",
+                windows_serial="BB3931010220",
+                smart_serial="Z503RJ3B",
                 capacity_bytes=3_000_592_982_016,
                 windows_disk_number=2,
                 partition_style="GPT",
@@ -179,7 +181,8 @@ class PartitionValidationStatusTests(unittest.TestCase):
             page.set_loading(0, device)
             loading_identity = page.device_identity.text()
             self.assertIn("HD2", loading_identity)
-            self.assertIn("BB3931010220", loading_identity)
+            self.assertIn("Windows 报告序列号：BB3931010220", loading_identity)
+            self.assertIn("SMART 硬盘序列号：Z503RJ3B", loading_identity)
             self.assertIn("512 字节", loading_identity)
             self.assertIn("4,096 字节", loading_identity)
             self.assertIn("USB", loading_identity)
@@ -192,11 +195,14 @@ class PartitionValidationStatusTests(unittest.TestCase):
                 "partitions": [],
             })
             final_identity = page.device_identity.text()
-            self.assertIn("BB3931010220", final_identity)
+            self.assertIn("Windows 报告序列号：BB3931010220", final_identity)
+            self.assertIn("SMART 硬盘序列号：Z503RJ3B", final_identity)
             self.assertIn("4,096 字节", final_identity)
 
+            self.assertIn("修改卷标/卷序列号", page.operation_buttons)
+            self.assertFalse(page.operation_buttons["修改卷标/卷序列号"].isEnabled())
             page.clear_disk()
-            self.assertIn("序列号：未提供", page.device_identity.text())
+            self.assertIn("Windows 报告序列号：未提供", page.device_identity.text())
         finally:
             page.close()
 
