@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 
 from .smartctl import Device, discover_devices, read_smart, summarize
 from .disk_layout import get_disk_layout
+from .partition.status import format_partition_validation
 from .hfsplus import inspect_hfsplus_partition, is_hfsplus_partition_candidate
 from .partition_geometry import calculate_partition_segment_widths
 
@@ -756,8 +757,10 @@ class MainWindow(QMainWindow):
             if (part.get("DetectedFileSystem") or "").strip()
             and "未识别" not in str(part.get("DetectedFileSystem"))
         )
+        validation_text = format_partition_validation(layout)
+        warning_text = f"\n{validation_text}"
         raw_warning = str(layout.get("raw_read_warning") or "").strip()
-        warning_text = (
+        warning_text += (
             f"\n原始扇区提示：{raw_warning}；部分隐藏分区的文件系统可能只能按分区类型推断。"
             if raw_warning else ""
         )

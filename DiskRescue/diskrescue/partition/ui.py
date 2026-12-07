@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..main_window import PartitionMap, human_bytes
+from .status import format_partition_validation
 
 
 class PartitionManagerPage(QWidget):
@@ -234,6 +235,7 @@ class PartitionManagerPage(QWidget):
         self.partition_table.setRowCount(0)
         self.details.setRowCount(0)
         self.partition_map.set_data([], 0)
+        self.operation_status.setText("正在读取原始分区表并校验几何结构……")
 
     def set_disk_data(self, disk_index, device, layout):
         self._current_disk_index = disk_index
@@ -299,8 +301,10 @@ class PartitionManagerPage(QWidget):
         if parts:
             self.partition_table.selectRow(0)
             self._show_partition_details(0, 0, -1, -1)
+        validation_status = format_partition_validation(self._layout)
         self.operation_status.setText(
-            "当前显示磁盘分区布局；写入操作将在对应功能通过安全验收后开放"
+            f"{validation_status}\n"
+            "当前仅显示读取结果；所有分区写入操作仍处于禁用状态"
         )
 
     def _show_partition_details(self, row, column, previous_row, previous_column):
@@ -345,3 +349,4 @@ class PartitionManagerPage(QWidget):
         self.partition_table.setRowCount(0)
         self.details.setRowCount(0)
         self.detail_hint.setText("选择上方分区查看详细信息")
+        self.operation_status.setText("请选择磁盘以读取分区表验证状态")
