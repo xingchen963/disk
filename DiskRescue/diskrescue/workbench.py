@@ -896,12 +896,16 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.smart_model)
 
         identity = QHBoxLayout()
-        self.smart_serial = QLabel("序列号：设备未提供")
+        self.smart_windows_serial = QLabel("Windows 报告序列号：设备未提供")
+        self.smart_serial = QLabel("SMART 硬盘序列号：设备未提供")
         self.smart_firmware = QLabel("固件：设备未提供")
+        self.smart_windows_serial.setObjectName("smartIdentity")
         self.smart_serial.setObjectName("smartIdentity")
         self.smart_firmware.setObjectName("smartIdentity")
+        identity.addWidget(self.smart_windows_serial)
+        identity.addSpacing(20)
         identity.addWidget(self.smart_serial)
-        identity.addSpacing(35)
+        identity.addSpacing(20)
         identity.addWidget(self.smart_firmware)
         identity.addStretch(1)
         layout.addLayout(identity)
@@ -1598,7 +1602,11 @@ class MainWindow(QMainWindow):
     def _show_disk_properties(self, device, payload, layout):
         rows = [
             ("型号", device.model or device.name),
-            ("序列号", device.serial or "不可用"),
+            ("Windows 报告序列号", getattr(device, "windows_serial", "") or "不可用"),
+            (
+                "SMART 硬盘序列号",
+                getattr(device, "smart_serial", "") or (payload or {}).get("serial_number") or "不可用",
+            ),
             ("物理磁盘编号", str(layout.get("disk_number", device.windows_disk_number))),
             ("磁盘容量", human_bytes(layout.get("disk_size") or device.capacity_bytes)),
             ("接口 / 总线", device.bus_type or device.protocol or "未知"),
@@ -2329,7 +2337,18 @@ class MainWindow(QMainWindow):
         }
         report = build_smart_report(payload or {}, fallback)
         self.smart_model.setText(report["model"])
-        self.smart_serial.setText(f"序列号：{report['serial']}")
+        windows_serial = str(getattr(device, "windows_serial", "") or "").strip()
+        smart_serial = str(
+            getattr(device, "smart_serial", "")
+            or (payload or {}).get("serial_number")
+            or ""
+        ).strip()
+        self.smart_windows_serial.setText(
+            f"Windows 报告序列号：{windows_serial or '设备未提供'}"
+        )
+        self.smart_serial.setText(
+            f"SMART 硬盘序列号：{smart_serial or '设备未提供'}"
+        )
         self.smart_firmware.setText(f"固件：{report['firmware']}")
         self.smart_health_value.setText(report["health"])
         self.smart_health_detail.setText(report["health_detail"])
@@ -2434,7 +2453,8 @@ class MainWindow(QMainWindow):
         self._reset_file_browser("正在读取文件系统信息……")
         self.smart_attributes_table.setRowCount(0)
         self.smart_model.setText("尚未读取 SMART 设备")
-        self.smart_serial.setText("序列号：设备未提供")
+        self.smart_windows_serial.setText("Windows 报告序列号：设备未提供")
+        self.smart_serial.setText("SMART 硬盘序列号：设备未提供")
         self.smart_firmware.setText("固件：设备未提供")
         self.smart_health_value.setText("设备未提供")
         self.smart_health_detail.setText("尚未读取")
