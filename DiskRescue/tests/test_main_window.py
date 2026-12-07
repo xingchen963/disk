@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QImage, QPalette
+from PySide6.QtGui import QColor, QFont, QImage, QPalette
 from PySide6.QtWidgets import QApplication, QTreeWidgetItem
 
 from diskrescue.workbench import MainWindow, USER_ROLE
@@ -99,6 +99,54 @@ class MainWindowConstructionTests(unittest.TestCase):
 
         # Unknown usage has one continuous light-gray block.
         self.assertEqual(bounds(100, 70, None), (100, 70))
+
+    def test_drive_letter_and_capacity_share_bold_font(self):
+        base_font = QFont()
+        base_font.setFamily("Arial")
+        label_font = PartitionMap.partition_label_font(base_font)
+
+        self.assertEqual(label_font.family(), base_font.family())
+        self.assertEqual(label_font.pointSize(), 12)
+        self.assertTrue(label_font.bold())
+
+    def test_partition_map_only_divides_between_partitions(self):
+        partition_map = PartitionMap()
+        try:
+            partition_map.resize(1000, 60)
+            partition_map.set_data(
+                [
+                    {
+                        "Size": 600,
+                        "SizeUsed": 200,
+                        "SizeRemaining": 400,
+                        "DriveLetter": "D",
+                    },
+                    {
+                        "Size": 300,
+                        "SizeUsed": 100,
+                        "SizeRemaining": 200,
+                        "DriveLetter": "E",
+                    },
+                ],
+                1000,
+            )
+
+            image = QImage(1000, 60, QImage.Format.Format_ARGB32)
+            image.fill(QColor("#000000"))
+            partition_map.render(image)
+
+            # The used/free split is at x=201 and should remain seamless.
+            self.assertEqual(
+                image.pixelColor(201, 5),
+                QColor(PartitionMap.FREE_COLOR),
+            )
+            # The boundary between partition 1 and partition 2 is black.
+            self.assertEqual(
+                image.pixelColor(600, 5),
+                QColor(PartitionMap.PARTITION_SEPARATOR_COLOR),
+            )
+        finally:
+            partition_map.close()
 
     def test_partition_map_uses_colors_by_space_state(self):
         self.assertEqual(
