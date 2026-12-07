@@ -82,7 +82,7 @@ def parse_apm(raw_disk, disk_size_bytes: int) -> dict[str, Any] | None:
 
     if (
         block_size < ENTRY_MIN_SIZE
-        or block_size > 65536
+        or block_size > 32768
         or block_size & (block_size - 1)
     ):
         warnings.append("APM device block size is outside the supported power-of-two range")
