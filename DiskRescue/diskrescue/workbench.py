@@ -160,6 +160,7 @@ class DeviceInventoryWorker(QThread):
                         name=str(row.get("DeviceID") or f"\\\\.\\PhysicalDrive{number}"),
                         model=str(row.get("FriendlyName") or f"Physical Disk {number}"),
                         serial=str(row.get("SerialNumber") or ""),
+                        windows_serial=str(row.get("SerialNumber") or ""),
                         capacity_bytes=int(row.get("Size") or 0),
                         windows_disk_number=number,
                         partition_style=str(row.get("PartitionStyle") or "Unknown"),
@@ -361,6 +362,7 @@ class MainWindow(QMainWindow):
                 device.is_read_only = bool(row.get("IsReadOnly"))
                 device.logical_sector_size = int(row.get("LogicalSectorSize") or 0)
                 device.physical_sector_size = int(row.get("PhysicalSectorSize") or 0)
+                device.windows_serial = str(row.get("SerialNumber") or "")
                 if row.get("IsBoot") is not None:
                     device.is_boot = bool(row.get("IsBoot"))
                 if row.get("IsSystem") is not None:
