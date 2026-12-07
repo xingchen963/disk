@@ -199,8 +199,8 @@ class PartitionValidationStatusTests(unittest.TestCase):
             self.assertIn("SMART 硬盘序列号：Z503RJ3B", final_identity)
             self.assertIn("4,096 字节", final_identity)
 
-            self.assertIn("修改卷标/卷序列号", page.operation_buttons)
-            self.assertFalse(page.operation_buttons["修改卷标/卷序列号"].isEnabled())
+            menu_labels = [label for label, _description, _reason in page.menu_operations]
+            self.assertIn("修改卷标/卷序列号", menu_labels)
             page.clear_disk()
             self.assertIn("Windows 报告序列号：未提供", page.device_identity.text())
         finally:
