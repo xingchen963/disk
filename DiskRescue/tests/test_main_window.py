@@ -68,7 +68,7 @@ class MainWindowConstructionTests(unittest.TestCase):
                 "保存分区", "快速分区", "建新分区", "格式化分区", "删除分区",
                 "合并分区", "分拆分区", "扩容分区", "复制分区", "备份分区",
                 "隐藏/取消隐藏分区", "备份分区表", "修复分区表",
-                "修改分区参数", "设置卷标及序列号",
+                "修改分区参数", "修改卷标/卷序列号",
             }
             self.assertEqual(set(buttons), expected)
             self.assertTrue(all(not button.isEnabled() for button in buttons.values()))
@@ -76,7 +76,10 @@ class MainWindowConstructionTests(unittest.TestCase):
                 set(window.partition_manager_page.operation_groups),
                 {"分区布局", "分区数据", "分区属性与维护"},
             )
-            self.assertIn("物理硬盘序列号", buttons["设置卷标及序列号"].toolTip())
+            self.assertIn(
+                "不会修改物理硬盘或 USB 设备序列号",
+                buttons["修改卷标/卷序列号"].toolTip(),
+            )
         finally:
             window.close()
 
