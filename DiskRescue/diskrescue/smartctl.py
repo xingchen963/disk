@@ -30,6 +30,8 @@ class Device:
     unique_id: str = ""
     pnp_device_id: str = ""
     inventory_key: str = ""
+    logical_sector_size: int = 0
+    physical_sector_size: int = 0
 
 
 def can_safely_eject_device(device: Any) -> tuple[bool, str]:
@@ -272,6 +274,8 @@ def discover_devices() -> list[Device]:
             unique_id=str(disk.get("UniqueId") or disk.get("Guid") or ""),
             pnp_device_id=str(disk.get("PNPDeviceID") or disk.get("Path") or disk.get("Location") or ""),
             inventory_key=windows_disk_identity(disk),
+            logical_sector_size=int(disk.get("LogicalSectorSize") or 0),
+            physical_sector_size=int(disk.get("PhysicalSectorSize") or 0),
             smart_error=(
                 match.smart_error if match else
                 (smart_scan_error or "该物理磁盘未出现在 smartctl 可访问设备列表中；分区信息仍可读取。")
@@ -340,6 +344,8 @@ def discover_device_from_windows_disk(disk: dict[str, Any]) -> Device:
         unique_id=str(disk.get("UniqueId") or disk.get("Guid") or ""),
         pnp_device_id=str(disk.get("PNPDeviceID") or ""),
         inventory_key=windows_disk_identity(disk),
+        logical_sector_size=int(disk.get("LogicalSectorSize") or 0),
+        physical_sector_size=int(disk.get("PhysicalSectorSize") or 0),
     )
 
     if not smartctl_path():
