@@ -32,7 +32,10 @@ def human_bytes(value):
 def partition_capacity_text(partition):
     """Return a compact decimal capacity label for one partition."""
     try:
-        value = int(partition.get("Size") or 0)
+        raw_size = partition.get("Size")
+        if raw_size is None:
+            return "未知"
+        value = int(raw_size)
     except (AttributeError, TypeError, ValueError):
         return "未知"
     if value < 0:
@@ -40,7 +43,7 @@ def partition_capacity_text(partition):
     amount = float(value)
     for unit in ("B", "KB", "MB", "GB", "TB", "PB"):
         if amount < 1000 or unit == "PB":
-            return f"{amount:,.1f} {unit}" if unit != "B" else f"{amount:,.0f} B"
+            return f"{amount:,.2f} {unit}" if unit != "B" else f"{amount:,.0f} B"
         amount /= 1000
     return "未知"
 
