@@ -73,8 +73,11 @@ class MainWindowConstructionTests(unittest.TestCase):
                 [label for label, _description in page.layout_operations],
                 layout_expected,
             )
-            self.assertEqual(set(buttons), set(layout_expected))
+            visible_expected = set(layout_expected) | {"格式化分区"}
+            self.assertEqual(set(buttons), visible_expected)
             self.assertTrue(all(not button.isEnabled() for button in buttons.values()))
+            self.assertIn("原有文件数据将被破坏", buttons["格式化分区"].toolTip())
+            self.assertIn("格式化后端尚未接入", buttons["格式化分区"].toolTip())
 
             visible_labels = [label.text() for label in page.findChildren(QLabel)]
             self.assertNotIn("分区布局", visible_labels)
@@ -96,6 +99,8 @@ class MainWindowConstructionTests(unittest.TestCase):
                 all(not action.isEnabled()
                     for action in window.partition_menu_actions.values())
             )
+            self.assertIn("格式化分区", window.partition_menu_actions)
+            self.assertFalse(window.partition_menu_actions["格式化分区"].isEnabled())
             self.assertIn(
                 "不会修改物理硬盘或 USB 设备序列号",
                 window.partition_menu_actions["修改卷标/卷序列号"].toolTip(),
