@@ -507,6 +507,9 @@ class MainWindow(QMainWindow):
         view_menu.addAction("只读扇区预览", lambda: self.detail_tabs.setCurrentIndex(2))
         view_menu.addAction("健康信息", lambda: self.detail_tabs.setCurrentIndex(3))
 
+        self.partition_menu = self.menuBar().addMenu("分区(&P)")
+        self.partition_menu_actions = {}
+
         help_menu = self.menuBar().addMenu("帮助(&H)")
         help_menu.addAction("安全模式说明", self._show_safety_help)
 
@@ -590,6 +593,16 @@ class MainWindow(QMainWindow):
         self.partition_manager_page.disk_selected.connect(
             self._on_partition_manager_disk_selected
         )
+
+        for label, description, unavailable_reason in (
+            self.partition_manager_page.partition_menu_operations
+        ):
+            action = self.partition_menu.addAction(label)
+            action.setEnabled(False)
+            action.setToolTip(
+                f"{description}\\n当前不可用：{unavailable_reason}"
+            )
+            self.partition_menu_actions[label] = action
 
         self.workspace_stack = QStackedWidget(self)
         self.workspace_stack.addWidget(self.workbench_page)
