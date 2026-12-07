@@ -68,16 +68,10 @@ class MainWindowConstructionTests(unittest.TestCase):
                 "保存分区", "快速分区", "建新分区", "删除分区",
                 "合并分区", "分拆分区", "扩容分区",
             ]
-            self.assertEqual(list(window.partition_manager_page.layout_operations),
-                             [
-                                 ("保存分区", unittest.mock.ANY),
-                                 ("快速分区", unittest.mock.ANY),
-                                 ("建新分区", unittest.mock.ANY),
-                                 ("删除分区", unittest.mock.ANY),
-                                 ("合并分区", unittest.mock.ANY),
-                                 ("分拆分区", unittest.mock.ANY),
-                                 ("扩容分区", unittest.mock.ANY),
-                             ])
+            self.assertEqual(
+                [label for label, _description in page.layout_operations],
+                layout_expected,
+            )
             self.assertEqual(set(buttons), set(layout_expected))
             self.assertTrue(all(not button.isEnabled() for button in buttons.values()))
 
