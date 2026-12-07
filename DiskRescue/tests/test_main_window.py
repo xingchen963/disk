@@ -64,45 +64,51 @@ class MainWindowConstructionTests(unittest.TestCase):
         window = MainWindow()
         try:
             buttons = window.partition_manager_page.operation_buttons
-            visible_expected = {
+            layout_expected = [
                 "保存分区", "快速分区", "建新分区", "删除分区",
                 "合并分区", "分拆分区", "扩容分区",
-            }
-            self.assertEqual(set(buttons), visible_expected)
+            ]
+            self.assertEqual(list(window.partition_manager_page.layout_operations),
+                             [
+                                 ("保存分区", unittest.mock.ANY),
+                                 ("快速分区", unittest.mock.ANY),
+                                 ("建新分区", unittest.mock.ANY),
+                                 ("删除分区", unittest.mock.ANY),
+                                 ("合并分区", unittest.mock.ANY),
+                                 ("分拆分区", unittest.mock.ANY),
+                                 ("扩容分区", unittest.mock.ANY),
+                             ])
+            self.assertEqual(set(buttons), set(layout_expected))
             self.assertTrue(all(not button.isEnabled() for button in buttons.values()))
-            self.assertEqual(
-                set(window.partition_manager_page.operation_groups),
-                {"分区布局"},
-            )
 
-            menu_expected = [
+            page = window.partition_manager_page
+            visible_labels = [label.text() for label in page.findChildren(QLabel)]
+            self.assertNotIn("分区布局", visible_labels)
+            self.assertFalse(hasattr(page, "secondary_operations_button"))
+
+            other_expected = [
                 "格式化分区", "复制分区", "备份分区",
                 "隐藏/取消隐藏分区", "修改分区参数",
                 "修改卷标/卷序列号", "备份分区表", "修复分区表",
             ]
-            page = window.partition_manager_page
+            menu_expected = layout_expected + other_expected
             self.assertEqual(
-                [action.text() for action in page.secondary_operations_menu.actions()],
+                [action.text() for action in window.partition_menu.actions()],
                 menu_expected,
             )
-            self.assertEqual(page.secondary_operations_button.text(), "其他分区操作")
-            self.assertIs(
-                page.secondary_operations_button.menu(),
-                page.secondary_operations_menu,
-            )
-            self.assertEqual(set(page.menu_operation_actions), set(menu_expected))
+            self.assertEqual(window.partition_menu.title(), "分区(&P)")
+            self.assertEqual(set(window.partition_menu_actions), set(menu_expected))
             self.assertTrue(
                 all(not action.isEnabled()
-                    for action in page.menu_operation_actions.values())
+                    for action in window.partition_menu_actions.values())
             )
             self.assertIn(
                 "不会修改物理硬盘或 USB 设备序列号",
-                page.menu_operation_actions["修改卷标/卷序列号"].toolTip(),
+                window.partition_menu_actions["修改卷标/卷序列号"].toolTip(),
             )
-            self.assertFalse(
-                any(action.text().startswith("其他分区操作")
-                    for action in window.menuBar().actions())
-            )
+            menu_titles = [action.text() for action in window.menuBar().actions()]
+            self.assertIn("分区(&P)", menu_titles)
+            self.assertLess(menu_titles.index("分区(&P)"), menu_titles.index("帮助(&H)"))
         finally:
             window.close()
 
