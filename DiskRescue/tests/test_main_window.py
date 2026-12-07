@@ -101,9 +101,10 @@ class MainWindowConstructionTests(unittest.TestCase):
         self.assertEqual(bounds(100, 70, None), (100, 70))
 
     def test_partition_map_uses_colors_by_space_state(self):
-        window = MainWindow()
+        # Use a standalone widget so the parent workbench layout cannot resize
+        # it after resize(); the pixel samples then map to known bar positions.
+        partition_map = PartitionMap()
         try:
-            partition_map = window.partition_map
             partition_map.resize(1000, 44)
             partition_map.set_data(
                 [
@@ -144,7 +145,7 @@ class MainWindowConstructionTests(unittest.TestCase):
                 QColor(PartitionMap.UNALLOCATED_COLOR),
             )
         finally:
-            window.close()
+            partition_map.close()
 
     def test_single_click_same_disk_uses_cache_without_reading(self):
         window = self.make_window()
