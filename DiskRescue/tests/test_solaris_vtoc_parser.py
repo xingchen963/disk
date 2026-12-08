@@ -50,7 +50,7 @@ class SolarisVtocParserTests(unittest.TestCase):
         struct.pack_into(">HH", label, 142, 2, 0)  # root
         struct.pack_into(">HH", label, 146, 5, 0)  # backup / whole disk
         struct.pack_into(">HH", label, 150, 3, 0)  # swap
-        struct.pack_into(">I", label, 188, VTOC_SANITY)
+        struct.pack_into(">I", label, 186, VTOC_SANITY)
         struct.pack_into(">H", label, 436, 4)  # heads
         struct.pack_into(">H", label, 438, 16)  # sectors per track
         # Slice start values are cylinders; sectors per cylinder = 4 * 16.
