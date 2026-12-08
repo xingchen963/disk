@@ -201,13 +201,6 @@ def parse_bsd_disklabel(
                 "BSD disklabel sector size differs from the device logical sector size"
             )
 
-        total_sectors = parent_size // label_sector_size
-        disk_sectors_low = struct.unpack_from(endian + "I", label, 60)[0]
-        disk_sectors_high = struct.unpack_from(endian + "H", label, 112)[0] if version == 1 else 0
-        disk_sectors = (disk_sectors_high << 32) | disk_sectors_low
-        if disk_sectors and disk_sectors > total_sectors:
-            warnings.append("BSD disklabel declared disk size exceeds physical disk or parent-slice capacity")
-
         c_partition_offset = PARTITIONS_OFFSET + 2 * PARTITION_ENTRY_SIZE
         c_offset_low = struct.unpack_from(endian + "I", label, c_partition_offset + 4)[0]
         c_offset_high = (
@@ -219,6 +212,14 @@ def parse_bsd_disklabel(
             parent_start > 0 and offset_mode == "freebsd_auto"
             and c_partition_start == 0
         )
+        total_sectors = (
+            parent_size if use_relative_offsets else disk_size
+        ) // label_sector_size
+        disk_sectors_low = struct.unpack_from(endian + "I", label, 60)[0]
+        disk_sectors_high = struct.unpack_from(endian + "H", label, 112)[0] if version == 1 else 0
+        disk_sectors = (disk_sectors_high << 32) | disk_sectors_low
+        if disk_sectors and disk_sectors > total_sectors:
+            warnings.append("BSD disklabel declared disk size exceeds physical disk or FreeBSD slice capacity")
         if offset_mode not in {"absolute", "freebsd_auto"}:
             warnings.append(f"unknown BSD nested offset mode: {offset_mode}")
 
