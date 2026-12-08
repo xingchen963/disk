@@ -484,6 +484,21 @@ def parse_solaris_vtoc(
             "parent_partition_number": parent_partition_number,
             "nested": parent_partition_number is not None,
         })
+        if parent_partition_number is not None:
+            # Solaris x86 reserves one pboot sector followed by two sectors
+            # for the VTOC label area; checksum covers the first 512 bytes.
+            reserved_bytes = 3 * logical_sector
+            if reserved_bytes > parent_size:
+                parsed["metadata"]["warnings"].append(
+                    "Solaris x86 pboot/VTOC reserved area exceeds the containing MBR slice"
+                )
+                parsed["metadata"]["geometry_verified"] = False
+            else:
+                parsed["metadata"]["x86_reserved_bytes"] = reserved_bytes
+                parsed["metadata"]["metadata_extents"] = [{
+                    "start_bytes": parent_start,
+                    "size_bytes": reserved_bytes,
+                }]
         for part in parsed["partitions"]:
             part["ParentPartitionNumber"] = parent_partition_number
             part["ParentPartitionType"] = "MBR Solaris"
