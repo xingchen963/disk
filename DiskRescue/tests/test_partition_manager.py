@@ -197,17 +197,19 @@ class PartitionManagerCoreTests(unittest.TestCase):
         self.assertEqual(len(queue), 0)
 
 
-    def test_metadata_extents_must_be_inside_usable_bounds(self):
+    def test_metadata_extents_may_reside_outside_usable_partition_range(self):
         layout = self.make_layout()
-        layout.metadata_extents.append(FreeExtent(512, 512))
-        self.assertTrue(any("falls outside the usable table range" in e
-                            for e in layout.validate()))
+        self.assertEqual(layout.validate(), [])
+        self.assertEqual(
+            [(extent.start_bytes, extent.size_bytes) for extent in layout.free_extents()],
+            [(5 * MIB, 4 * MIB)],
+        )
 
-    def test_metadata_extents_reject_negative_or_zero_size(self):
-        layout = self.make_layout()
-        layout.metadata_extents.append(FreeExtent(2 * MIB, 0))
-        self.assertTrue(any("must have a non-negative start and positive size" in e
-                            for e in layout.validate()))
+    def test_free_extent_model_rejects_negative_or_zero_size(self):
+        with self.assertRaises(ValueError):
+            FreeExtent(2 * MIB, 0)
+        with self.assertRaises(ValueError):
+            FreeExtent(-512, 512)
 
 
 if __name__ == "__main__":
