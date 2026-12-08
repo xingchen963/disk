@@ -247,7 +247,7 @@ class SolarisVtocParserTests(unittest.TestCase):
         entry = 446
         disk.data[entry + 4] = mbr_type
         struct.pack_into("<II", disk.data, entry + 8, parent_start_lba, parent_size_sectors)
-        disk.data[510:512] = b"\\x55\\xAA"
+        disk.data[510:512] = b"\x55\xAA"
         disk.data[label_offset:label_offset + 512] = label
         return disk, parent_start, parent_size_sectors
 
