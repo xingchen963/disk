@@ -416,7 +416,18 @@ def parse_solaris_vtoc(
         return None
 
     if label_offsets is None:
-        candidates = [(parent_start, "VTOC8"), (parent_start + logical_sector, "VTOC16")]
+        if parent_partition_number is not None:
+            # Solaris x86 stores pboot in sector 0 of the MBR slice and the
+            # 512-byte VTOC label in the following sector. The label schema
+            # (VTOC8 vs VTOC16) is distinguished by its own fields, not by
+            # assuming one particular schema from the physical offset.
+            nested_label_offset = parent_start + logical_sector
+            candidates = [
+                (nested_label_offset, "VTOC16"),
+                (nested_label_offset, "VTOC8"),
+            ]
+        else:
+            candidates = [(parent_start, "VTOC8"), (parent_start + logical_sector, "VTOC16")]
     else:
         candidates = []
         for value in label_offsets:
@@ -427,7 +438,10 @@ def parse_solaris_vtoc(
             if offset == parent_start:
                 candidates.append((offset, "VTOC8"))
             elif offset == parent_start + logical_sector:
-                candidates.append((offset, "VTOC16"))
+                if parent_partition_number is None:
+                    candidates.append((offset, "VTOC16"))
+                else:
+                    candidates.extend([(offset, "VTOC16"), (offset, "VTOC8")])
 
     found: list[dict[str, Any]] = []
     for label_offset, variant in candidates:
@@ -439,10 +453,28 @@ def parse_solaris_vtoc(
         if struct.unpack_from(">H", label, MAGIC_OFFSET)[0] != DKL_MAGIC:
             continue
         if variant == "VTOC8":
+            v8_version = struct.unpack_from(">I", label, V8_VERSION_OFFSET)[0]
+            v8_nparts = struct.unpack_from(">H", label, V8_NPARTS_OFFSET)[0]
+            v8_sanity = struct.unpack_from(">I", label, V8_SANITY_OFFSET)[0]
+            v8_marked = (
+                v8_version == 1 and v8_sanity == VTOC_SANITY
+                and 0 < v8_nparts <= V8_PARTITION_LIMIT
+            )
+            v8_legacy = v8_version == 0 and v8_sanity == 0 and v8_nparts == 0
+            if not (v8_marked or v8_legacy):
+                continue
             parsed = _parse_vtoc8(
                 label, label_offset, parent_size, logical_sector, parent_start
             )
         else:
+            v16_sanity = struct.unpack_from(">I", label, V16_SANITY_OFFSET)[0]
+            v16_version = struct.unpack_from(">I", label, V16_VERSION_OFFSET)[0]
+            v16_nparts = struct.unpack_from(">H", label, V16_NPARTS_OFFSET)[0]
+            if not (
+                v16_sanity == VTOC_SANITY and v16_version == 1
+                and 0 < v16_nparts <= V16_PARTITION_LIMIT
+            ):
+                continue
             parsed = _parse_vtoc16(
                 label, label_offset, parent_size, logical_sector, parent_start
             )
