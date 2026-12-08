@@ -94,22 +94,35 @@ def parse_bsd_disklabel(
     disk_size_bytes: int,
     logical_sector_size: int = 512,
     label_offsets: list[int] | tuple[int, ...] | None = None,
+    *,
+    parent_start_bytes: int = 0,
+    parent_size_bytes: int | None = None,
+    offset_mode: str = "absolute",
+    parent_partition_number: int | None = None,
 ) -> dict[str, Any] | None:
-    """Parse a standalone BSD disklabel candidate without performing writes.
+    """Parse a standalone or MBR-nested BSD disklabel without writing.
 
-    Classic BSD disklabels use 32-bit partition sizes and offsets. The parser
-    verifies both magic fields, the bounded partition count, sector geometry,
-    XOR checksum, in-range partition extents, and non-overlap. Extended
-    64-bit OpenBSD partition entries are intentionally not guessed here.
+    FreeBSD disklabels with a zero-offset 'c' partition use offsets relative
+    to the enclosing MBR slice. OpenBSD and NetBSD offsets are interpreted as
+    absolute disk-sector offsets, matching the Linux BSD-subpartition reader.
+    All nested entries are still constrained to the enclosing MBR extent.
     """
     try:
         disk_size = int(disk_size_bytes)
         logical_sector = int(logical_sector_size)
+        parent_start = int(parent_start_bytes)
+        parent_size = disk_size - parent_start if parent_size_bytes is None else int(parent_size_bytes)
     except (TypeError, ValueError):
         return None
     if disk_size <= 0 or logical_sector < MIN_SECTOR_SIZE or logical_sector > MAX_SECTOR_SIZE:
         return None
     if logical_sector & (logical_sector - 1):
+        return None
+    parent_end = parent_start + parent_size
+    if (
+        parent_start < 0 or parent_size <= 0 or parent_end > disk_size
+        or parent_end <= parent_start or parent_start % logical_sector
+    ):
         return None
 
     offsets = list(label_offsets) if label_offsets is not None else _candidate_offsets(logical_sector)
@@ -120,7 +133,10 @@ def parse_bsd_disklabel(
             label_offset = int(candidate)
         except (TypeError, ValueError):
             continue
-        if label_offset < 0 or label_offset + PARTITIONS_OFFSET > disk_size:
+        if (
+            label_offset < parent_start
+            or label_offset + PARTITIONS_OFFSET > parent_end
+        ):
             continue
 
         header = raw_disk.read(label_offset, PARTITIONS_OFFSET)
@@ -165,8 +181,8 @@ def parse_bsd_disklabel(
             warnings.append(f"BSD disklabel version {version} is not supported")
 
         label_bytes = PARTITIONS_OFFSET + npartitions * PARTITION_ENTRY_SIZE
-        if label_offset + label_bytes > disk_size:
-            warnings.append("BSD disklabel partition array extends beyond the physical disk")
+        if label_offset + label_bytes > parent_end:
+            warnings.append("BSD disklabel partition array extends beyond its containing disk or slice")
             found.append(result)
             continue
         label = raw_disk.read(label_offset, label_bytes)
@@ -185,12 +201,26 @@ def parse_bsd_disklabel(
                 "BSD disklabel sector size differs from the device logical sector size"
             )
 
-        total_sectors = disk_size // label_sector_size
+        total_sectors = parent_size // label_sector_size
         disk_sectors_low = struct.unpack_from(endian + "I", label, 60)[0]
         disk_sectors_high = struct.unpack_from(endian + "H", label, 112)[0] if version == 1 else 0
         disk_sectors = (disk_sectors_high << 32) | disk_sectors_low
         if disk_sectors and disk_sectors > total_sectors:
-            warnings.append("BSD disklabel declared disk size exceeds physical disk capacity")
+            warnings.append("BSD disklabel declared disk size exceeds physical disk or parent-slice capacity")
+
+        c_partition_offset = PARTITIONS_OFFSET + 2 * PARTITION_ENTRY_SIZE
+        c_offset_low = struct.unpack_from(endian + "I", label, c_partition_offset + 4)[0]
+        c_offset_high = (
+            struct.unpack_from(endian + "H", label, c_partition_offset + 8)[0]
+            if version == 1 else 0
+        )
+        c_partition_start = (c_offset_high << 32) | c_offset_low
+        use_relative_offsets = bool(
+            parent_start > 0 and offset_mode == "freebsd_auto"
+            and c_partition_start == 0
+        )
+        if offset_mode not in {"absolute", "freebsd_auto"}:
+            warnings.append(f"unknown BSD nested offset mode: {offset_mode}")
 
         partitions: list[dict[str, Any]] = []
         occupied: list[tuple[int, int, int]] = []
@@ -213,19 +243,32 @@ def parse_bsd_disklabel(
                 continue
 
             end_sector = start_sector + size_sectors
-            if end_sector > total_sectors or end_sector < start_sector:
+            if end_sector < start_sector:
+                warnings.append(f"BSD partition {index + 1} has an invalid sector extent")
+                continue
+
+            size_bytes = size_sectors * label_sector_size
+            start_bytes = (
+                parent_start + start_sector * label_sector_size
+                if use_relative_offsets
+                else start_sector * label_sector_size
+            )
+            end_bytes = start_bytes + size_bytes
+            if (
+                start_bytes < parent_start
+                or end_bytes > parent_end
+                or end_bytes <= start_bytes
+            ):
                 warnings.append(
-                    f"BSD partition {index + 1} exceeds the physical disk capacity"
+                    f"BSD partition {index + 1} exceeds its physical disk or containing slice bounds"
                 )
                 continue
 
-            start_bytes = start_sector * label_sector_size
-            size_bytes = size_sectors * label_sector_size
-            metadata_sector_start = (label_offset // label_sector_size) * label_sector_size
+            metadata_sector_start = (label_offset // logical_sector) * logical_sector
             metadata_sector_end = (
-                (label_offset + label_bytes + label_sector_size - 1)
-                // label_sector_size
-            ) * label_sector_size
+                (label_offset + label_bytes + logical_sector - 1)
+                // logical_sector
+            ) * logical_sector
             if start_bytes < metadata_sector_end and metadata_sector_start < start_bytes + size_bytes:
                 warnings.append(
                     f"BSD partition {index + 1} overlaps the disklabel metadata sector"
@@ -236,8 +279,8 @@ def parse_bsd_disklabel(
                 "BSDPartitionLetter": chr(ord("a") + index) if index < 26 else f"p{index}",
                 "Offset": start_bytes,
                 "Size": size_bytes,
-                "FirstLBA": start_sector,
-                "LastLBA": end_sector - 1,
+                "FirstLBA": start_bytes // logical_sector,
+                "LastLBA": (end_bytes - 1) // logical_sector,
                 "PartitionTypeGuid": "",
                 "PartitionTypeName": BSD_FILESYSTEM_TYPES.get(
                     fstype, f"BSD filesystem type {fstype}"
@@ -253,6 +296,14 @@ def parse_bsd_disklabel(
                 "IsReadOnly": False,
                 "IsOffline": False,
                 "_geometry_source": "BSD Disklabel 原始标签",
+                "ParentPartitionNumber": parent_partition_number,
+                "ParentPartitionType": "MBR BSD slice" if parent_partition_number is not None else "",
+                "PartitionDepth": 1 if parent_partition_number is not None else 0,
+                "PartitionDisplayNumber": (
+                    f"{parent_partition_number}/{chr(ord('a') + index) if index < 26 else f'p{index}'}"
+                    if parent_partition_number is not None
+                    else chr(ord("a") + index) if index < 26 else f"p{index}"
+                ),
             })
 
         ordered = sorted(occupied)
@@ -277,6 +328,11 @@ def parse_bsd_disklabel(
         metadata = result["metadata"]
         metadata.update({
             "byte_order": byte_order,
+            "nested": parent_partition_number is not None,
+            "parent_start_bytes": parent_start if parent_partition_number is not None else None,
+            "parent_size_bytes": parent_size if parent_partition_number is not None else None,
+            "parent_partition_number": parent_partition_number,
+            "partition_offsets_relative": use_relative_offsets,
             "version": version,
             "supports_64bit_partition_extents": version == 1,
             "label_sector_size": label_sector_size,
@@ -291,7 +347,7 @@ def parse_bsd_disklabel(
             "declared_disk_sectors": disk_sectors,
             "label_bytes": label_bytes,
             "usable_start_bytes": metadata_end,
-            "usable_end_bytes": disk_size,
+            "usable_end_bytes": parent_end,
             "metadata_extents": [
                 _extent(metadata_start, metadata_end - metadata_start)
             ],
