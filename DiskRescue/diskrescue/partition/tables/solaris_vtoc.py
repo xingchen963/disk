@@ -21,7 +21,7 @@ V8_VERSION_OFFSET = 128
 V8_VOLUME_OFFSET = 132
 V8_NPARTS_OFFSET = 140
 V8_TAGS_OFFSET = 142
-V8_SANITY_OFFSET = 172
+V8_SANITY_OFFSET = 188
 V8_NHEAD_OFFSET = 436
 V8_NSECT_OFFSET = 438
 V8_PARTITIONS_OFFSET = 444
@@ -416,7 +416,8 @@ def parse_solaris_vtoc(
     if not found:
         return None
     if len(found) > 1:
-        ambiguous = _base_result("VTOC（候选歧义）", -1)
+        ambiguous = _base_result("VTOC", -1)
+        ambiguous["style"] = "Solaris VTOC（候选歧义）"
         ambiguous["metadata"]["warnings"].append(
             "both standalone VTOC8 and VTOC16 label locations contain valid magic; selection is ambiguous"
         )
