@@ -226,5 +226,80 @@ class SolarisVtocParserTests(unittest.TestCase):
         self.assertTrue(metadata["geometry_verified"])
 
 
+    def _make_mbr_with_nested_vtoc(self, variant):
+        parent_start_lba = 2048
+        parent_size_sectors = 6000
+        total_sectors = 10000
+        parent_start = parent_start_lba * self.SECTOR
+
+        if variant == "VTOC8":
+            template = self.make_vtoc8(total_sectors=parent_size_sectors)
+            label = bytes(template.data[:512])
+            label_offset = parent_start
+            mbr_type = 0x82
+        else:
+            template = self.make_vtoc16(total_sectors=parent_size_sectors)
+            label = bytes(template.data[self.SECTOR:self.SECTOR + 512])
+            label_offset = parent_start + self.SECTOR
+            mbr_type = 0xBF
+
+        disk = MemoryDisk(total_sectors * self.SECTOR)
+        entry = 446
+        disk.data[entry + 4] = mbr_type
+        struct.pack_into("<II", disk.data, entry + 8, parent_start_lba, parent_size_sectors)
+        disk.data[510:512] = b"\\x55\\xAA"
+        disk.data[label_offset:label_offset + 512] = label
+        return disk, parent_start, parent_size_sectors
+
+    def test_nested_solaris_vtoc8_is_expanded_with_parent_relative_geometry(self):
+        disk, parent_start, _parent_size = self._make_mbr_with_nested_vtoc("VTOC8")
+        style, parts, source, metadata = _detect_partition_table(
+            disk,
+            {
+                "LogicalSectorSize": self.SECTOR,
+                "Size": len(disk.data),
+                "PartitionStyle": "RAW",
+            },
+        )
+
+        self.assertEqual(style, "MBR")
+        self.assertIn("Solaris", source)
+        self.assertTrue(metadata["geometry_verified"], metadata["warnings"])
+        self.assertEqual(metadata["nested_partition_count"], 2)
+        nested = metadata["nested_partition_tables"][0]
+        self.assertEqual(nested["style"], "Solaris VTOC8")
+        self.assertTrue(nested["geometry_verified"])
+        children = [part for part in parts if part.get("IsNestedPartition")]
+        self.assertEqual([part["SolarisSlice"] for part in children], ["s0", "s2"])
+        self.assertEqual(
+            [part["Offset"] for part in children],
+            [parent_start + 128 * self.SECTOR, parent_start + 256 * self.SECTOR],
+        )
+        parent = next(part for part in parts if part.get("PartitionNumber") == 1)
+        self.assertTrue(parent["IsContainer"])
+        self.assertEqual(children[0]["PartitionDisplayNumber"], "1/s0")
+
+    def test_nested_solaris_vtoc16_is_expanded_from_second_sector(self):
+        disk, parent_start, _parent_size = self._make_mbr_with_nested_vtoc("VTOC16")
+        style, parts, _source, metadata = _detect_partition_table(
+            disk,
+            {
+                "LogicalSectorSize": self.SECTOR,
+                "Size": len(disk.data),
+                "PartitionStyle": "RAW",
+            },
+        )
+
+        self.assertEqual(style, "MBR")
+        self.assertTrue(metadata["geometry_verified"], metadata["warnings"])
+        nested = metadata["nested_partition_tables"][0]
+        self.assertEqual(nested["style"], "Solaris VTOC16")
+        self.assertTrue(nested["geometry_verified"])
+        children = [part for part in parts if part.get("IsNestedPartition")]
+        self.assertEqual(
+            [part["Offset"] for part in children],
+            [parent_start + 64 * self.SECTOR, parent_start + 256 * self.SECTOR],
+        )
+
 if __name__ == "__main__":
     unittest.main()
