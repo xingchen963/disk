@@ -158,8 +158,8 @@ class SolarisVtocParserTests(unittest.TestCase):
 
     def test_slice_beyond_disk_end_is_reported(self):
         disk = self.make_vtoc16()
-        struct.pack_into(">I", disk.data, 512 + 80, self.TOTAL_SECTORS - 10)
-        struct.pack_into(">I", disk.data, 512 + 84, 100)
+        struct.pack_into(">I", disk.data, 512 + 76, self.TOTAL_SECTORS - 10)
+        struct.pack_into(">I", disk.data, 512 + 80, 100)
         label = bytearray(disk.data[512:1024])
         struct.pack_into(">H", label, 510, 0)
         struct.pack_into(">H", label, 510, self.xor_words(label))
