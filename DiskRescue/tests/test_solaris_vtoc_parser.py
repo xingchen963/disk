@@ -290,7 +290,7 @@ class SolarisVtocParserTests(unittest.TestCase):
             },
         )
 
-        self.assertEqual(style, "MBR")
+        self.assertEqual(style, "MBR", metadata["warnings"])
         self.assertTrue(metadata["geometry_verified"], metadata["warnings"])
         nested = metadata["nested_partition_tables"][0]
         self.assertEqual(nested["style"], "Solaris VTOC16")
