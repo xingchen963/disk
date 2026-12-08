@@ -291,5 +291,103 @@ class BSDDisklabelParserTests(unittest.TestCase):
                             for item in parsed["metadata"]["warnings"]))
 
 
+    def test_nested_freebsd_disklabel_uses_slice_relative_offsets(self):
+        parent_start_lba = 2048
+        parent_size_sectors = 6000
+        total_sectors = 10000
+        parent_start = parent_start_lba * self.SECTOR
+
+        label_disk, label_size = self.make_disk()
+        label = bytearray(label_disk.data[self.LABEL_OFFSET:self.LABEL_OFFSET + label_size])
+        struct.pack_into("<I", label, 60, parent_size_sectors)
+        struct.pack_into("<H", label, 136, 0)
+        struct.pack_into("<H", label, 136, self.xor_words(label, "<"))
+
+        disk = MemoryDisk(total_sectors * self.SECTOR)
+        # MBR primary partition 1, FreeBSD type 0xA5.
+        entry = 446
+        disk.data[entry + 4] = 0xA5
+        struct.pack_into("<II", disk.data, entry + 8, parent_start_lba, parent_size_sectors)
+        disk.data[510:512] = b"\\x55\\xAA"
+        # BSD label is at block 1 within the FreeBSD slice.
+        label_offset = parent_start + self.SECTOR
+        disk.data[label_offset:label_offset + label_size] = label
+
+        style, parts, source, metadata = _detect_partition_table(
+            disk,
+            {
+                "LogicalSectorSize": self.SECTOR,
+                "Size": len(disk.data),
+                "PartitionStyle": "RAW",
+            },
+        )
+
+        self.assertEqual(style, "MBR")
+        self.assertIn("BSD", source)
+        self.assertTrue(metadata["geometry_verified"], metadata["warnings"])
+        self.assertEqual(metadata["nested_partition_tables"][0]["style"], "BSD Disklabel")
+        self.assertEqual(metadata["nested_partition_count"], 2)
+        parent = next(part for part in parts if part.get("PartitionNumber") == 1)
+        self.assertTrue(parent["IsContainer"])
+        children = [part for part in parts if part.get("IsNestedPartition")]
+        self.assertEqual(len(children), 2)
+        self.assertEqual([part["BSDPartitionLetter"] for part in children], ["a", "b"])
+        self.assertEqual(
+            [part["Offset"] for part in children],
+            [
+                parent_start + 64 * self.SECTOR,
+                parent_start + 164 * self.SECTOR,
+            ],
+        )
+        self.assertEqual(
+            [part["PartitionDisplayNumber"] for part in children],
+            ["1/a", "1/b"],
+        )
+
+    def test_nested_openbsd_disklabel_keeps_absolute_offsets(self):
+        parent_start_lba = 2048
+        parent_size_sectors = 6000
+        total_sectors = 10000
+        parent_start = parent_start_lba * self.SECTOR
+
+        label_disk, label_size = self.make_disk()
+        label = bytearray(label_disk.data[self.LABEL_OFFSET:self.LABEL_OFFSET + label_size])
+        # OpenBSD-style MBR slice uses absolute disk-sector offsets. Set the
+        # data extents to the physical-disk sector locations, not slice-relative.
+        for index, start in ((0, parent_start_lba + 64), (1, parent_start_lba + 164)):
+            struct.pack_into("<I", label, self.PARTITION_OFFSET + index * 16 + 4, start)
+        struct.pack_into("<I", label, 60, total_sectors)
+        struct.pack_into("<H", label, 136, 0)
+        struct.pack_into("<H", label, 136, self.xor_words(label, "<"))
+
+        disk = MemoryDisk(total_sectors * self.SECTOR)
+        entry = 446
+        disk.data[entry + 4] = 0xA6
+        struct.pack_into("<II", disk.data, entry + 8, parent_start_lba, parent_size_sectors)
+        disk.data[510:512] = b"\\x55\\xAA"
+        label_offset = parent_start + self.SECTOR
+        disk.data[label_offset:label_offset + label_size] = label
+
+        style, parts, _source, metadata = _detect_partition_table(
+            disk,
+            {
+                "LogicalSectorSize": self.SECTOR,
+                "Size": len(disk.data),
+                "PartitionStyle": "RAW",
+            },
+        )
+
+        self.assertEqual(style, "MBR")
+        self.assertTrue(metadata["geometry_verified"], metadata["warnings"])
+        children = [part for part in parts if part.get("IsNestedPartition")]
+        self.assertEqual(len(children), 2)
+        self.assertEqual(
+            [part["Offset"] for part in children],
+            [
+                (parent_start_lba + 64) * self.SECTOR,
+                (parent_start_lba + 164) * self.SECTOR,
+            ],
+        )
+
 if __name__ == "__main__":
     unittest.main()
