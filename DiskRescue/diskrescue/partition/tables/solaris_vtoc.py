@@ -456,10 +456,7 @@ def parse_solaris_vtoc(
             v8_version = struct.unpack_from(">I", label, V8_VERSION_OFFSET)[0]
             v8_nparts = struct.unpack_from(">H", label, V8_NPARTS_OFFSET)[0]
             v8_sanity = struct.unpack_from(">I", label, V8_SANITY_OFFSET)[0]
-            v8_marked = (
-                v8_version == 1 and v8_sanity == VTOC_SANITY
-                and 0 < v8_nparts <= V8_PARTITION_LIMIT
-            )
+            v8_marked = v8_sanity == VTOC_SANITY
             v8_legacy = v8_version == 0 and v8_sanity == 0 and v8_nparts == 0
             if not (v8_marked or v8_legacy):
                 continue
@@ -470,10 +467,7 @@ def parse_solaris_vtoc(
             v16_sanity = struct.unpack_from(">I", label, V16_SANITY_OFFSET)[0]
             v16_version = struct.unpack_from(">I", label, V16_VERSION_OFFSET)[0]
             v16_nparts = struct.unpack_from(">H", label, V16_NPARTS_OFFSET)[0]
-            if not (
-                v16_sanity == VTOC_SANITY and v16_version == 1
-                and 0 < v16_nparts <= V16_PARTITION_LIMIT
-            ):
+            if v16_sanity != VTOC_SANITY:
                 continue
             parsed = _parse_vtoc16(
                 label, label_offset, parent_size, logical_sector, parent_start
