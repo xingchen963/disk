@@ -457,14 +457,20 @@ def _detect_partition_table(
             mbr["metadata"],
         )
 
-    for probe in (first[0x1C0:0x1C4], first[0x40:0x44], first[0x80:0x84]):
-        if probe in {b"\x57\x45\x56\x82", b"\x82\x56\x45\x57"}:
-            return (
-                "BSD Disklabel（已识别，分区解析待实现）",
-                [],
-                "BSD disklabel 签名",
-                {"geometry_verified": False, "warnings": ["BSD Disklabel parser not implemented"]},
-            )
+    from .partition.tables.bsd import parse_bsd_disklabel
+
+    bsd = parse_bsd_disklabel(
+        raw_disk,
+        disk_size_bytes,
+        sector_size,
+    )
+    if bsd is not None:
+        return (
+            bsd["style"],
+            bsd["partitions"],
+            "BSD Disklabel 双重魔数、XOR 校验与分区项边界",
+            bsd["metadata"],
+        )
     if len(first) >= 510 and first[508:510] in {b"\xDA\xBE", b"\xBE\xDA"}:
         return (
             "Solaris VTOC（已识别，分区解析待实现）",
