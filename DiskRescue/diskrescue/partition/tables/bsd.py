@@ -142,12 +142,13 @@ def parse_bsd_disklabel(
         warnings = result["metadata"]["warnings"]
         magic2 = struct.unpack_from(endian + "I", header, MAGIC2_OFFSET)[0]
         if magic2 != DISKMAGIC:
-            warnings.append("BSD disklabel secondary magic does not match DISKMAGIC")
-            found.append(result)
+            # A single magic word in boot code is not enough to classify the
+            # device as a disklabel; continue probing other known locations.
             continue
 
         label_sector_size = struct.unpack_from(endian + "I", header, 40)[0]
         npartitions = struct.unpack_from(endian + "H", header, NPARTITIONS_OFFSET)[0]
+        version = struct.unpack_from(endian + "H", header, 114)[0]
         if (
             label_sector_size < MIN_SECTOR_SIZE
             or label_sector_size > MAX_SECTOR_SIZE
@@ -160,6 +161,8 @@ def parse_bsd_disklabel(
             warnings.append("BSD disklabel partition count is zero or exceeds the parser limit")
             found.append(result)
             continue
+        if version not in {0, 1}:
+            warnings.append(f"BSD disklabel version {version} is not supported")
 
         label_bytes = PARTITIONS_OFFSET + npartitions * PARTITION_ENTRY_SIZE
         if label_offset + label_bytes > disk_size:
@@ -183,7 +186,9 @@ def parse_bsd_disklabel(
             )
 
         total_sectors = disk_size // label_sector_size
-        disk_sectors = struct.unpack_from(endian + "I", label, 60)[0]
+        disk_sectors_low = struct.unpack_from(endian + "I", label, 60)[0]
+        disk_sectors_high = struct.unpack_from(endian + "H", label, 112)[0] if version == 1 else 0
+        disk_sectors = (disk_sectors_high << 32) | disk_sectors_low
         if disk_sectors and disk_sectors > total_sectors:
             warnings.append("BSD disklabel declared disk size exceeds physical disk capacity")
 
@@ -191,9 +196,18 @@ def parse_bsd_disklabel(
         occupied: list[tuple[int, int, int]] = []
         for index in range(npartitions):
             entry_offset = PARTITIONS_OFFSET + index * PARTITION_ENTRY_SIZE
-            size_sectors, start_sector = struct.unpack_from(
+            size_low, start_low = struct.unpack_from(
                 endian + "II", label, entry_offset
             )
+            if version == 1:
+                start_high, size_high = struct.unpack_from(
+                    endian + "HH", label, entry_offset + 8
+                )
+                start_sector = (start_high << 32) | start_low
+                size_sectors = (size_high << 32) | size_low
+            else:
+                start_sector = start_low
+                size_sectors = size_low
             fstype = label[entry_offset + 12]
             if fstype == 0 or size_sectors == 0:
                 continue
@@ -207,6 +221,15 @@ def parse_bsd_disklabel(
 
             start_bytes = start_sector * label_sector_size
             size_bytes = size_sectors * label_sector_size
+            metadata_sector_start = (label_offset // label_sector_size) * label_sector_size
+            metadata_sector_end = (
+                (label_offset + label_bytes + label_sector_size - 1)
+                // label_sector_size
+            ) * label_sector_size
+            if start_bytes < metadata_sector_end and metadata_sector_start < start_bytes + size_bytes:
+                warnings.append(
+                    f"BSD partition {index + 1} overlaps the disklabel metadata sector"
+                )
             occupied.append((start_bytes, start_bytes + size_bytes, index + 1))
             partitions.append({
                 "PartitionNumber": index + 1,
@@ -254,6 +277,8 @@ def parse_bsd_disklabel(
         metadata = result["metadata"]
         metadata.update({
             "byte_order": byte_order,
+            "version": version,
+            "supports_64bit_partition_extents": version == 1,
             "label_sector_size": label_sector_size,
             "logical_sector_size": logical_sector,
             "partition_count": npartitions,
