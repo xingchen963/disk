@@ -153,7 +153,7 @@ class BSDDisklabelParserTests(unittest.TestCase):
 
     def test_partition_past_disk_end_is_rejected(self):
         disk, _ = self.make_disk()
-        self.write_partition(disk.data[self.LABEL_OFFSET:], 0,
+        self.write_partition(memoryview(disk.data)[self.LABEL_OFFSET:], 0,
                              self.TOTAL_SECTORS - 10, 100, 7)
         # Recalculate the checksum after changing the partition entry.
         start = self.LABEL_OFFSET
@@ -173,7 +173,7 @@ class BSDDisklabelParserTests(unittest.TestCase):
     def test_overlapping_partitions_are_detected(self):
         disk, _ = self.make_disk()
         start = self.LABEL_OFFSET
-        self.write_partition(disk.data[start:], 1, 100, 100, 1)
+        self.write_partition(memoryview(disk.data)[start:], 1, 100, 100, 1)
         label_size = self.PARTITION_OFFSET + 8 * self.PARTITION_SIZE
         label = bytearray(disk.data[start:start + label_size])
         struct.pack_into("<H", label, 136, 0)
@@ -188,7 +188,7 @@ class BSDDisklabelParserTests(unittest.TestCase):
     def test_partition_overlapping_label_metadata_is_detected(self):
         disk, _ = self.make_disk()
         start = self.LABEL_OFFSET
-        self.write_partition(disk.data[start:], 0, 1, 10, 7)
+        self.write_partition(memoryview(disk.data)[start:], 0, 1, 10, 7)
         label_size = self.PARTITION_OFFSET + 8 * self.PARTITION_SIZE
         label = bytearray(disk.data[start:start + label_size])
         struct.pack_into("<H", label, 136, 0)
@@ -202,7 +202,9 @@ class BSDDisklabelParserTests(unittest.TestCase):
 
     def test_device_sector_size_mismatch_blocks_verified_geometry(self):
         disk, _ = self.make_disk()
-        parsed = parse_bsd_disklabel(disk, len(disk.data), 4096)
+        parsed = parse_bsd_disklabel(
+            disk, len(disk.data), 4096, label_offsets=[self.LABEL_OFFSET]
+        )
         self.assertFalse(parsed["metadata"]["geometry_verified"])
         self.assertTrue(any("differs from the device logical sector size" in item
                             for item in parsed["metadata"]["warnings"]))
@@ -225,7 +227,7 @@ class BSDDisklabelParserTests(unittest.TestCase):
         disk.data[offset:offset + label_size] = label
 
         parsed = parse_bsd_disklabel(
-            disk, (1 << 32) * self.SECTOR + len(disk.data), self.SECTOR
+            disk, ((1 << 32) + 500) * self.SECTOR, self.SECTOR
         )
         self.assertTrue(parsed["metadata"]["supports_64bit_partition_extents"])
         self.assertEqual(
