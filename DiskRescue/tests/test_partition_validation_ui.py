@@ -40,6 +40,26 @@ class PartitionValidationStatusTests(unittest.TestCase):
         self.assertIn("未验证", result)
         self.assertIn("EBR chain loop detected", result)
 
+    def test_bsd_disklabel_checksum_and_geometry_metadata_are_displayed(self):
+        result = format_partition_validation({
+            "geometry_verified": True,
+            "partition_table_metadata": {
+                "geometry_verified": True,
+                "checksum_valid": True,
+                "version": 1,
+                "partition_count": 8,
+                "label_offset_bytes": 512,
+                "label_sector_size": 512,
+                "disk_name": "test-disk",
+            },
+        })
+        self.assertIn("BSD Disklabel XOR 校验：通过", result)
+        self.assertIn("BSD Disklabel 版本：1", result)
+        self.assertIn("BSD Disklabel 分区项：8", result)
+        self.assertIn("BSD Disklabel 标签偏移：512 字节", result)
+        self.assertIn("BSD Disklabel 标签扇区：512 字节", result)
+        self.assertIn("BSD Disklabel 类型名：test-disk", result)
+
     def test_warning_list_is_bounded_and_reports_remaining_count(self):
         result = format_partition_validation({
             "geometry_verified": False,
