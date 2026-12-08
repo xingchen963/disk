@@ -86,6 +86,25 @@ def format_partition_validation(layout: Mapping[str, Any] | None) -> str:
             if metadata.get("disk_name"):
                 details.append(f"BSD Disklabel 类型名：{metadata['disk_name']}")
 
+    nested_tables = metadata.get("nested_partition_tables") or []
+    if nested_tables:
+        details.append(f"内嵌分区表：{len(nested_tables)} 个")
+        details.append(f"内嵌子分区：{metadata.get('nested_partition_count', 0)} 个")
+        for nested in nested_tables[:4]:
+            parent_number = nested.get("parent_partition_number", "?")
+            nested_style = nested.get("style", "未知")
+            nested_state = "已验证" if nested.get("geometry_verified") else "未验证"
+            details.append(
+                f"MBR 分区 {parent_number} 内嵌表：{nested_style}（{nested_state}，"
+                f"{nested.get('partition_count', 0)} 个子分区）"
+            )
+            nested_metadata = nested.get("metadata") or {}
+            if "checksum_valid" in nested_metadata:
+                details.append(
+                    f"  内嵌 XOR 校验：{'通过' if nested_metadata['checksum_valid'] else '异常'}"
+                )
+            for warning in (nested.get("warnings") or [])[:2]:
+                details.append(f"  内嵌警告：{warning}")
     if "ebr_count" in metadata:
         details.append(f"EBR 记录：{metadata.get('ebr_count', 0)}")
         details.append(f"逻辑分区：{metadata.get('logical_partition_count', 0)}")
