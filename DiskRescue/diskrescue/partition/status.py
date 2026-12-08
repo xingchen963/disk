@@ -46,6 +46,23 @@ def format_partition_validation(layout: Mapping[str, Any] | None) -> str:
         if key in metadata:
             details.append(f"{label}：{'通过' if metadata[key] else '异常'}")
 
+    if "checksum_valid" in metadata:
+        details.append(
+            f"BSD Disklabel XOR 校验：{'通过' if metadata['checksum_valid'] else '异常'}"
+        )
+        details.append(f"BSD Disklabel 版本：{metadata.get('version', '未知')}")
+        details.append(
+            f"BSD Disklabel 分区项：{metadata.get('partition_count', 0)}"
+        )
+        details.append(
+            f"BSD Disklabel 标签偏移：{metadata.get('label_offset_bytes', '未知')} 字节"
+        )
+        details.append(
+            f"BSD Disklabel 标签扇区：{metadata.get('label_sector_size', '未知')} 字节"
+        )
+        if metadata.get("disk_name"):
+            details.append(f"BSD Disklabel 类型名：{metadata['disk_name']}")
+
     if "ebr_count" in metadata:
         details.append(f"EBR 记录：{metadata.get('ebr_count', 0)}")
         details.append(f"逻辑分区：{metadata.get('logical_partition_count', 0)}")
