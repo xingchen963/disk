@@ -314,6 +314,7 @@ MBR_TYPE_NAMES = {
     0xA9: "NetBSD",
     0xAB: "Apple 启动分区",
     0xAF: "Apple HFS/HFS+",
+    0xBF: "Solaris x86 启动分区",
     0xEE: "GPT 保护分区",
     0xEF: "EFI 系统分区",
     0xFD: "Linux RAID",
@@ -476,10 +477,125 @@ def _detect_partition_table(
 
     mbr = parse_mbr(raw_disk, sector_size, disk_size_bytes, MBR_TYPE_NAMES)
     if mbr is not None:
+        from .partition.tables.bsd import parse_bsd_disklabel
+        from .partition.tables.solaris_vtoc import parse_solaris_vtoc
+
+        nested_tables: list[dict[str, Any]] = []
+        nested_children: list[dict[str, Any]] = []
+        nested_warnings: list[str] = []
+
+        for parent in list(mbr["partitions"]):
+            try:
+                mbr_type = int(str(parent.get("MbrType") or ""), 16)
+            except ValueError:
+                continue
+            parent_start = _as_int(parent.get("Offset"), -1)
+            parent_size = _as_int(parent.get("Size"))
+            parent_number = _as_int(parent.get("PartitionNumber"))
+            if parent_start < 0 or parent_size <= 0:
+                continue
+
+            parsed_nested = None
+            if mbr_type in {0xA5, 0xA6, 0xA9}:
+                # The BSD disklabel normally resides in block 1 of the MBR
+                # slice. A few older labels may be offset within block 0.
+                candidate_offsets = [
+                    parent_start + sector_size,
+                    parent_start + 64,
+                    parent_start + 128,
+                    parent_start + 0x1C0,
+                    parent_start + sector_size + 64,
+                ]
+                parsed_nested = parse_bsd_disklabel(
+                    raw_disk,
+                    disk_size_bytes,
+                    sector_size,
+                    label_offsets=candidate_offsets,
+                    parent_start_bytes=parent_start,
+                    parent_size_bytes=parent_size,
+                    offset_mode="freebsd_auto" if mbr_type == 0xA5 else "absolute",
+                    parent_partition_number=parent_number,
+                )
+            elif mbr_type in {0x82, 0xBF}:
+                # MBR type 0x82 is shared by Solaris/x86 and Linux swap.
+                # Only a bounded VTOC magic + checksum candidate enables
+                # nested parsing; the MBR type alone is not sufficient.
+                parsed_nested = parse_solaris_vtoc(
+                    raw_disk,
+                    disk_size_bytes,
+                    sector_size,
+                    parent_start_bytes=parent_start,
+                    parent_size_bytes=parent_size,
+                    parent_partition_number=parent_number,
+                )
+
+            if parsed_nested is None:
+                continue
+
+            nested_metadata = parsed_nested["metadata"]
+            nested_variant = (
+                nested_metadata.get("variant")
+                or ("BSD Disklabel" if mbr_type in {0xA5, 0xA6, 0xA9} else "Solaris VTOC")
+            )
+            verified_nested = nested_metadata.get("geometry_verified") is True
+            nested_parts = parsed_nested.get("partitions") or []
+            parent["NestedPartitionTable"] = parsed_nested["style"]
+            parent["IsContainer"] = bool(nested_parts)
+            if nested_parts:
+                parent["PartitionTypeName"] = (
+                    f"{parent.get('PartitionTypeName') or 'MBR 分区'}（{nested_variant} 容器）"
+                )
+            table_record = {
+                "parent_partition_number": parent_number,
+                "parent_start_bytes": parent_start,
+                "parent_size_bytes": parent_size,
+                "style": parsed_nested["style"],
+                "geometry_verified": verified_nested,
+                "partition_count": len(nested_parts),
+                "warnings": list(nested_metadata.get("warnings") or []),
+                "metadata": nested_metadata,
+            }
+            nested_tables.append(table_record)
+
+            for child in nested_parts:
+                child["PartitionTableStyle"] = f"{parsed_nested['style']}（嵌套）"
+                child["IsNestedPartition"] = True
+                child["ParentPartitionNumber"] = parent_number
+                child["ParentPartitionType"] = parent.get("MbrType")
+                if not verified_nested:
+                    child["IsUnverifiedCandidate"] = True
+                nested_children.append(child)
+
+            if not verified_nested:
+                for warning in nested_metadata.get("warnings") or ["nested partition metadata is unverified"]:
+                    nested_warnings.append(
+                        f"MBR 分区 {parent_number} 内嵌 {nested_variant}：{warning}"
+                    )
+
+        if nested_children:
+            mbr["partitions"].extend(nested_children)
+            mbr["partitions"].sort(
+                key=lambda item: (
+                    _as_int(item.get("Offset")),
+                    1 if item.get("IsNestedPartition") else 0,
+                    _as_int(item.get("PartitionNumber")),
+                )
+            )
+
+        if nested_tables:
+            mbr["metadata"]["nested_partition_tables"] = nested_tables
+            mbr["metadata"]["nested_partition_count"] = sum(
+                item["partition_count"] for item in nested_tables
+            )
+        if nested_warnings:
+            mbr["metadata"]["geometry_verified"] = False
+            mbr["metadata"]["warnings"].extend(nested_warnings)
+            mbr["style"] = "MBR（结构异常）"
+
         return (
             mbr["style"],
             mbr["partitions"],
-            "MBR 主分区表与 EBR 逻辑分区链",
+            "MBR 主分区表、EBR 逻辑分区链及可识别的内嵌 BSD/Solaris 分区表",
             mbr["metadata"],
         )
 
