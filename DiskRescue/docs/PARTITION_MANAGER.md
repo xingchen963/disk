@@ -89,3 +89,14 @@
 - 只解析独立 BSD Disklabel。位于 MBR FreeBSD/OpenBSD/NetBSD slice 内部的嵌套 disklabel 子分区展开尚未接入；当前仍显示外层 MBR 分区并按其类型标识。
 - 本阶段只读，不实现 BSD Disklabel 写入、初始化、修复或子分区操作。
 - 测试覆盖 little-/big-endian 标签、block 1 与历史偏移、双重魔数、XOR checksum、版本 1 高位字段、未知版本、越界、重叠、标签元数据重叠、扇区大小不一致、多个候选歧义及检测集成。
+
+
+## Solaris VTOC8/VTOC16 严格只读解析阶段
+- 当前实现只解析独立磁盘上的 Sun/Solaris 磁盘标签，不展开 MBR Solaris 分区内部的嵌套 VTOC。VTOC8 候选位于字节偏移 0；VTOC16 候选位于设备逻辑扇区 1（字节偏移等于逻辑扇区大小）。
+- 两种格式的磁盘标签均为 512 字节，标签尾部使用 DKL_MAGIC（0xDABE）和 16 位 XOR 校验。校验覆盖整个 512 字节标签，包含 checksum 字段；校验异或结果必须为 0。
+- VTOC8 的 slice 起点以柱面表示，必须乘以磁头数和每磁道扇区数换算为绝对扇区偏移；slice 长度以扇区数表示。没有 SVR4 VTOC 字段的旧式标签按 8 项 cylinder map 读取，但仍要求标签魔数、校验和 CHS 几何有效。
+- VTOC16 使用 VTOC sanity、版本、扇区大小和分区项数量字段；每个 12 字节记录包含 tag、flags、起始扇区和长度，起始位置不再按柱面换算。
+- 解析器记录 Solaris slice 编号、tag/flags、卷名、地址方式、标签偏移、扇区几何和标签元数据范围。tag=5 的传统 whole-disk/backup slice 不作为普通数据分区展示，但仍校验其扇区边界。
+- 校验标签 XOR、sanity、版本、分区项数量、逻辑扇区大小、VTOC8 CHS 几何、slice 磁盘边界和 slice 之间的重叠；任一校验失败时保留可读候选并将 geometry_verified 置为 false。
+- 本阶段只读，不实现 VTOC 写入、初始化、修复或 Solaris slice 内文件系统操作。MBR Solaris 类型分区内的嵌套 VTOC，以及 VTOC slice 的递归识别留待后续阶段。
+- 测试覆盖 VTOC8 柱面换算、VTOC16 直接扇区寻址、whole-disk slice 过滤、XOR 错误、CHS 无效、扇区大小不一致、分区越界、重叠、数量上限、候选位置歧义和检测集成。
