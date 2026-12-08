@@ -83,6 +83,40 @@ class PartitionValidationStatusTests(unittest.TestCase):
         self.assertIn("Solaris VTOC16 卷名：ROOTDISK", result)
         self.assertIn("absolute sector offsets", result)
 
+    def test_nested_bsd_and_solaris_partition_tables_are_reported(self):
+        result = format_partition_validation({
+            "geometry_verified": True,
+            "partition_table_metadata": {
+                "geometry_verified": True,
+                "nested_partition_count": 3,
+                "nested_partition_tables": [
+                    {
+                        "parent_partition_number": 1,
+                        "style": "BSD Disklabel",
+                        "geometry_verified": True,
+                        "partition_count": 2,
+                        "metadata": {"checksum_valid": True},
+                        "warnings": [],
+                    },
+                    {
+                        "parent_partition_number": 2,
+                        "style": "Solaris VTOC16",
+                        "geometry_verified": False,
+                        "partition_count": 1,
+                        "metadata": {"checksum_valid": False},
+                        "warnings": ["Solaris VTOC16 XOR checksum is invalid"],
+                    },
+                ],
+                "warnings": [],
+            },
+        })
+        self.assertIn("内嵌分区表：2 个", result)
+        self.assertIn("内嵌子分区：3 个", result)
+        self.assertIn("MBR 分区 1 内嵌表：BSD Disklabel（已验证", result)
+        self.assertIn("MBR 分区 2 内嵌表：Solaris VTOC16（未验证", result)
+        self.assertIn("内嵌 XOR 校验：通过", result)
+        self.assertIn("Solaris VTOC16 XOR checksum is invalid", result)
+
     def test_warning_list_is_bounded_and_reports_remaining_count(self):
         result = format_partition_validation({
             "geometry_verified": False,
