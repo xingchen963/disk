@@ -198,7 +198,7 @@ class PartitionManagerCoreTests(unittest.TestCase):
 
 
     def test_metadata_extents_may_reside_outside_usable_partition_range(self):
-        layout = self.make_layout()
+        layout = self.make_layout(partitions=self.layout.partitions)
         self.assertEqual(layout.validate(), [])
         self.assertEqual(
             [(extent.start_bytes, extent.size_bytes) for extent in layout.free_extents()],
