@@ -457,7 +457,16 @@ def parse_solaris_vtoc(
             v8_nparts = struct.unpack_from(">H", label, V8_NPARTS_OFFSET)[0]
             v8_sanity = struct.unpack_from(">I", label, V8_SANITY_OFFSET)[0]
             v8_marked = v8_sanity == VTOC_SANITY
-            v8_legacy = v8_version == 0 and v8_sanity == 0 and v8_nparts == 0
+            v8_heads = struct.unpack_from(">H", label, V8_NHEAD_OFFSET)[0]
+            v8_sectors_per_track = struct.unpack_from(">H", label, V8_NSECT_OFFSET)[0]
+            v8_has_map = any(
+                struct.unpack_from(">I", label, V8_PARTITIONS_OFFSET + index * V8_PARTITION_SIZE + 4)[0] > 0
+                for index in range(V8_PARTITION_LIMIT)
+            )
+            v8_legacy = (
+                v8_version == 0 and v8_sanity == 0 and v8_nparts == 0
+                and v8_heads > 0 and v8_sectors_per_track > 0 and v8_has_map
+            )
             if not (v8_marked or v8_legacy):
                 continue
             parsed = _parse_vtoc8(
