@@ -78,13 +78,6 @@ def validate_layout(layout: PartitionLayout) -> list[str]:
                 f"metadata extent {index + 1}: must have a non-negative start and positive size"
             )
             continue
-        if (
-            extent.start_bytes < usable_start
-            or extent.end_bytes_exclusive > usable_end
-        ):
-            errors.append(
-                f"metadata extent {index + 1}: falls outside the usable table range"
-            )
         if extent.end_bytes_exclusive > disk.size_bytes:
             errors.append(f"metadata extent {index + 1}: exceeds disk capacity")
         if extent.start_bytes % sector or extent.size_bytes % sector:
