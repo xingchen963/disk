@@ -262,7 +262,7 @@ class BSDDisklabelParserTests(unittest.TestCase):
 
     def test_standalone_label_is_checked_before_empty_mbr_boot_signature(self):
         disk, _ = self.make_disk()
-        disk.data[510:512] = b"\\x55\\xAA"
+        disk.data[510:512] = b"\x55\xAA"
 
         style, partitions, source, metadata = _detect_partition_table(
             disk,
