@@ -110,17 +110,18 @@ def _add_partition(
 ) -> None:
     if size_sectors == 0:
         return
-    # Solaris tag 5 is the conventional whole-disk/back-up slice, not a
-    # separately allocatable data slice. Keep it out of the data partition
-    # list, matching the established Sun-label interpretation.
-    if tag == 5:
-        return
 
     end_sector = start_sector + size_sectors
     if end_sector < start_sector or end_sector > total_sectors:
         warnings.append(
             f"Solaris slice s{index} extends beyond the physical disk capacity"
         )
+        return
+
+    # Solaris tag 5 is the conventional whole-disk/back-up slice, not a
+    # separately allocatable data slice. Validate its range, then omit it
+    # from the ordinary data partition list.
+    if tag == 5:
         return
 
     start_bytes = start_sector * sector_size
@@ -266,9 +267,11 @@ def _parse_vtoc8(
         "legacy_vtoc_fields_absent": vtoc_fields_absent,
         "partition_addressing": "start cylinder × heads × sectors per track",
         "metadata_extents": [
-            {"start_bytes": label_offset, "size_bytes": LABEL_SIZE}
+            {"start_bytes": label_offset, "size_bytes": max(LABEL_SIZE, sector_size)}
         ],
     })
+    if label_offset + max(LABEL_SIZE, sector_size) > disk_size_bytes:
+        warnings.append("Solaris VTOC8 label sector extends beyond the physical disk")
     result["partitions"] = partitions
     if not warnings:
         result["style"] = "Solaris VTOC8"
@@ -358,7 +361,12 @@ def _parse_vtoc16(
         "heads": nhead,
         "sectors_per_track": nsect,
         "partition_addressing": "absolute sector offsets",
+        "metadata_extents": [
+            {"start_bytes": label_offset, "size_bytes": max(LABEL_SIZE, sector_size)}
+        ],
     })
+    if label_offset + max(LABEL_SIZE, sector_size) > disk_size_bytes:
+        warnings.append("Solaris VTOC16 label sector extends beyond the physical disk")
     result["partitions"] = partitions
     if not warnings:
         result["style"] = "Solaris VTOC16"
