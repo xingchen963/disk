@@ -308,7 +308,7 @@ class BSDDisklabelParserTests(unittest.TestCase):
         entry = 446
         disk.data[entry + 4] = 0xA5
         struct.pack_into("<II", disk.data, entry + 8, parent_start_lba, parent_size_sectors)
-        disk.data[510:512] = b"\\x55\\xAA"
+        disk.data[510:512] = b"\x55\xAA"
         # BSD label is at block 1 within the FreeBSD slice.
         label_offset = parent_start + self.SECTOR
         disk.data[label_offset:label_offset + label_size] = label
@@ -364,7 +364,7 @@ class BSDDisklabelParserTests(unittest.TestCase):
         entry = 446
         disk.data[entry + 4] = 0xA6
         struct.pack_into("<II", disk.data, entry + 8, parent_start_lba, parent_size_sectors)
-        disk.data[510:512] = b"\\x55\\xAA"
+        disk.data[510:512] = b"\x55\xAA"
         label_offset = parent_start + self.SECTOR
         disk.data[label_offset:label_offset + label_size] = label
 
