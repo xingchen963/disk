@@ -259,9 +259,14 @@ def parse_bsd_disklabel(
                 or end_bytes > parent_end
                 or end_bytes <= start_bytes
             ):
-                warnings.append(
-                    f"BSD partition {index + 1} exceeds its physical disk or containing slice bounds"
-                )
+                if parent_partition_number is None:
+                    warnings.append(
+                        f"BSD partition {index + 1} exceeds the physical disk capacity"
+                    )
+                else:
+                    warnings.append(
+                        f"BSD partition {index + 1} exceeds its containing MBR slice bounds"
+                    )
                 continue
 
             metadata_sector_start = (label_offset // logical_sector) * logical_sector
