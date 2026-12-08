@@ -47,21 +47,44 @@ def format_partition_validation(layout: Mapping[str, Any] | None) -> str:
             details.append(f"{label}：{'通过' if metadata[key] else '异常'}")
 
     if "checksum_valid" in metadata:
-        details.append(
-            f"BSD Disklabel XOR 校验：{'通过' if metadata['checksum_valid'] else '异常'}"
-        )
-        details.append(f"BSD Disklabel 版本：{metadata.get('version', '未知')}")
-        details.append(
-            f"BSD Disklabel 分区项：{metadata.get('partition_count', 0)}"
-        )
-        details.append(
-            f"BSD Disklabel 标签偏移：{metadata.get('label_offset_bytes', '未知')} 字节"
-        )
-        details.append(
-            f"BSD Disklabel 标签扇区：{metadata.get('label_sector_size', '未知')} 字节"
-        )
-        if metadata.get("disk_name"):
-            details.append(f"BSD Disklabel 类型名：{metadata['disk_name']}")
+        variant = metadata.get("variant")
+        if variant in {"VTOC8", "VTOC16"}:
+            details.append(
+                f"Solaris {variant} XOR 校验："
+                f"{'通过' if metadata['checksum_valid'] else '异常'}"
+            )
+            details.append(f"Solaris {variant} 版本：{metadata.get('version', '未知')}")
+            details.append(
+                f"Solaris {variant} 分区项：{metadata.get('partition_count', 0)}"
+            )
+            details.append(
+                f"Solaris {variant} 标签偏移："
+                f"{metadata.get('label_offset_bytes', '未知')} 字节"
+            )
+            details.append(
+                f"Solaris {variant} 扇区大小："
+                f"{metadata.get('sector_size_bytes', '未知')} 字节"
+            )
+            if metadata.get("volume_name"):
+                details.append(f"Solaris {variant} 卷名：{metadata['volume_name']}")
+            if metadata.get("partition_addressing"):
+                details.append(f"Solaris {variant} 地址方式：{metadata['partition_addressing']}")
+        else:
+            details.append(
+                f"BSD Disklabel XOR 校验：{'通过' if metadata['checksum_valid'] else '异常'}"
+            )
+            details.append(f"BSD Disklabel 版本：{metadata.get('version', '未知')}")
+            details.append(
+                f"BSD Disklabel 分区项：{metadata.get('partition_count', 0)}"
+            )
+            details.append(
+                f"BSD Disklabel 标签偏移：{metadata.get('label_offset_bytes', '未知')} 字节"
+            )
+            details.append(
+                f"BSD Disklabel 标签扇区：{metadata.get('label_sector_size', '未知')} 字节"
+            )
+            if metadata.get("disk_name"):
+                details.append(f"BSD Disklabel 类型名：{metadata['disk_name']}")
 
     if "ebr_count" in metadata:
         details.append(f"EBR 记录：{metadata.get('ebr_count', 0)}")
