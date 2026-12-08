@@ -79,3 +79,13 @@
 - Apple_partition_map 元数据块和 block 0 被记录为保留元数据范围；Apple_Free 项作为未分配空间处理，不显示成普通数据分区。
 - APM 解析只读，不实现 APM 分区表写入或修复。Windows 原生分区元数据无法匹配原始 APM 项时，仍按现有来源对账规则降级验证状态。
 - 测试覆盖 512 字节和 2048 字节设备块、正确映射、自描述项、Apple_Free、map count 不一致、无效签名、越界、重叠、DDM 异常和读取上限。
+
+
+## BSD Disklabel 严格只读解析阶段
+- 当前实现解析独立磁盘上的 BSD Disklabel 候选位置：设备块 1 起始处，以及少量历史 block 0 内偏移；采用双重 DISKMAGIC 确认，不能只凭单个魔数认定标签。
+- 校验标签扇区大小、分区项数量上限、标签长度、XOR 校验、磁盘声明扇区数、分区边界、标签元数据扇区重叠和分区之间重叠。
+- 支持经典 32 位分区大小/偏移布局，以及 d_version=1 的扩展高位字段；未知版本、扇区大小与设备逻辑扇区不一致或校验失败时保留可读候选，但 geometry_verified=false。
+- 分区项按 BSD 字母编号映射为 1 起始的内部编号，并保留原始字母、文件系统类型代码和类型名称；unused 项不作为数据分区显示。
+- 只解析独立 BSD Disklabel。位于 MBR FreeBSD/OpenBSD/NetBSD slice 内部的嵌套 disklabel 子分区展开尚未接入；当前仍显示外层 MBR 分区并按其类型标识。
+- 本阶段只读，不实现 BSD Disklabel 写入、初始化、修复或子分区操作。
+- 测试覆盖 little-/big-endian 标签、block 1 与历史偏移、双重魔数、XOR checksum、版本 1 高位字段、未知版本、越界、重叠、标签元数据重叠、扇区大小不一致、多个候选歧义及检测集成。
