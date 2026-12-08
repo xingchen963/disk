@@ -629,65 +629,14 @@ def _detect_partition_table(
 
 
 def _detect_filesystem(data: bytes, partition_type_name: str = "") -> tuple[str, str] | None:
-    if not data:
+    """Compatibility adapter to the common bounded filesystem probe."""
+    from .partition.filesystems import probe_filesystem_bytes
+
+    result = probe_filesystem_bytes(data, partition_type_name)
+    if not result:
         return None
-    if len(data) >= 11 and data[3:9] == b"FVE-FS":
-        return "BitLocker 加密卷", "分区引导扇区签名"
-    if len(data) >= 11 and data[3:11] == b"NTFS    ":
-        return "NTFS", "分区引导扇区签名"
-    if len(data) >= 11 and data[3:11] == b"EXFAT   ":
-        return "exFAT", "分区引导扇区签名"
-    if len(data) >= 90 and data[82:90] == b"FAT32   ":
-        return "FAT32", "FAT 引导扇区签名"
-    if len(data) >= 62 and data[54:62] == b"FAT16   ":
-        return "FAT16", "FAT 引导扇区签名"
-    if len(data) >= 62 and data[54:62] == b"FAT12   ":
-        return "FAT12", "FAT 引导扇区签名"
-    if len(data) >= 7 and data[3:7] == b"ReFS":
-        return "ReFS（签名候选）", "分区引导扇区签名"
-    if data[:6] == b"LUKS\xBA\xBE":
-        return "LUKS 加密容器", "LUKS 魔数"
-    if len(data) >= 1024 + 58 and struct.unpack_from("<H", data, 1024 + 56)[0] == 0xEF53:
-        rev = struct.unpack_from("<I", data, 1024 + 76)[0]
-        compat = struct.unpack_from("<I", data, 1024 + 92)[0]
-        incompat = struct.unpack_from("<I", data, 1024 + 96)[0]
-        if rev == 0:
-            fs = "ext2"
-        elif incompat & 0x40:
-            fs = "ext4"
-        elif compat & 0x04:
-            fs = "ext3"
-        else:
-            fs = "ext 系列（版本待确认）"
-        return fs, "ext 超级块魔数"
-    if data[:4] == b"XFSB":
-        return "XFS", "XFS 超级块魔数"
-    if len(data) > 0x10048 and data[0x10040:0x10048] == b"_BHRfS_M":
-        return "Btrfs", "Btrfs 超级块魔数"
-    if len(data) >= 36 and data[32:36] == b"NXSB":
-        return "Apple APFS", "APFS 容器超级块魔数"
-    if len(data) >= 1026 and data[1024:1026] == b"H+":
-        return "Apple HFS+", "HFS+ 卷头签名"
-    if len(data) >= 1026 and data[1024:1026] == b"HX":
-        return "Apple HFSX", "HFSX 卷头签名"
-    if len(data) >= 16 * 2048 + 6 and data[16 * 2048 + 1:16 * 2048 + 6] == b"CD001":
-        return "ISO 9660", "光盘卷描述符签名"
-    if len(data) >= 32768 + 6 and data[32768 + 1:32768 + 6] in {b"BEA01", b"NSR02", b"NSR03"}:
-        return "UDF", "UDF 卷识别序列"
-    if len(data) >= 520 and data[512:520] == b"LABELONE":
-        return "Linux LVM PV", "LVM2 标签签名"
-    for page_size in (4096, 8192, 16384, 32768, 65536):
-        signature_at = page_size - 10
-        if len(data) >= signature_at + 10 and data[signature_at:signature_at + 10] in {b"SWAPSPACE2", b"SWAP-SPACE"}:
-            return "Linux Swap", "Swap 分区尾部签名"
-    type_text = partition_type_name.casefold()
-    if "swap" in type_text:
-        return "Linux Swap（按分区类型推断）", "GPT/MBR 分区类型"
-    if "lvm" in type_text:
-        return "Linux LVM（按分区类型推断）", "GPT/MBR 分区类型"
-    if "raid" in type_text:
-        return "RAID 成员分区（按分区类型推断）", "GPT/MBR 分区类型"
-    return None
+    evidence = (result.get("evidence") or ["文件系统探测"])[0]
+    return str(result["filesystem"]), str(evidence)
 
 
 class _RawDisk:
@@ -907,19 +856,29 @@ def get_disk_layout(
             )
             offset = _as_int(part.get("Offset"))
             size = _as_int(part.get("Size"))
-            detected = None
-            if size > 0:
-                probe = raw_disk.read(offset, min(size, 131072))
-                detected = _detect_filesystem(probe, partition_type_name)
-
             windows_fs = str(volume.get("FileSystem") or "").strip()
-            fs_name = windows_fs or (detected[0] if detected else "未识别 / 未挂载")
-            fs_source = "Windows Get-Volume" if windows_fs else (detected[1] if detected else "未检测到已知签名")
-            if not windows_fs and not detected and partition_type_name:
-                inferred = _filesystem_from_partition_type(partition_type_name)
-                if inferred:
-                    fs_name = inferred
-                    fs_source = "GPT/MBR 分区类型推断"
+            from .partition.filesystems import probe_partition_filesystem
+
+            def read_partition_relative(relative_offset: int, length: int) -> bytes:
+                if relative_offset < 0 or length <= 0 or relative_offset + length > size:
+                    return b""
+                return raw_disk.read(offset + relative_offset, length)
+
+            filesystem_probe = probe_partition_filesystem(
+                read_partition_relative,
+                size,
+                partition_type_name,
+                windows_filesystem=windows_fs,
+                windows_mounted=bool(drive or access_paths),
+            )
+            fs_name = (
+                filesystem_probe.get("filesystem")
+                or _filesystem_from_partition_type(partition_type_name)
+                or "未识别 / 未挂载"
+            )
+            fs_source = str(
+                filesystem_probe.get("source_label") or "未检测到已知签名"
+            )
 
             part.update({
                 "DiskNumber": number,
@@ -930,6 +889,7 @@ def get_disk_layout(
                 "FileSystem": windows_fs,
                 "DetectedFileSystem": fs_name,
                 "FileSystemSource": fs_source,
+                "FilesystemProbe": filesystem_probe,
                 "FileSystemLabel": str(volume.get("FileSystemLabel") or part.get("PartitionName") or ""),
                 "SizeRemaining": int(remaining) if isinstance(remaining, (int, float)) else None,
                 "SizeUsed": used,

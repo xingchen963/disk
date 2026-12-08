@@ -85,3 +85,11 @@ This is a source-code prototype, not a tested production recovery tool. Hardware
 ## Partition Manager (new independent module)
 
 The independent `diskrescue.partition` package establishes the platform-neutral foundation for partition administration: normalized disk/partition/table models, byte-accurate free-space calculation, layout validation, and side-effect-free preview plans for create, delete, adjacent merge, copy, and grow operations. It does **not** write to physical disks yet. See [Partition Manager architecture and roadmap](docs/PARTITION_MANAGER.md).
+
+
+## Filesystem identification and capability limits
+- File-system probes report the detected name, source, confidence, validation scope, evidence, warnings, and current application capabilities separately.
+- FAT12/16/32 are classified from BPB geometry. UFS1/UFS2 superblock candidates and ZFS vdev-label Uberblock candidates are detected through bounded read-only probes.
+- Windows-mounted volumes can be browsed through Windows APIs. HFS+ / HFSX supports read-only Catalog metadata and directory browsing; reading raw HFS file contents is not implemented.
+- ext, XFS, Btrfs, APFS, UFS, and ZFS are currently identification-only. BitLocker and LUKS are not decrypted.
+- File recovery, decryption, filesystem check/repair, formatting, resizing, cloning, and partition writes remain disabled. See docs/FILESYSTEM_CAPABILITIES.md.

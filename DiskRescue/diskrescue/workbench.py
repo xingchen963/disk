@@ -1567,6 +1567,33 @@ class MainWindow(QMainWindow):
             ("卷标 / 分区名称", str(part.get("FileSystemLabel") or part.get("PartitionName") or "无")),
             ("文件系统 / 容器", str(detected_fs)),
             ("文件系统识别来源", str(part.get("FileSystemSource") or "未提供")),
+            (
+                "识别置信度",
+                str((part.get("FilesystemProbe") or {}).get("confidence_label") or "未提供"),
+            ),
+            (
+                "结构验证范围",
+                str((part.get("FilesystemProbe") or {}).get("validation_label") or "未提供"),
+            ),
+            (
+                "识别证据",
+                "；".join((part.get("FilesystemProbe") or {}).get("evidence") or []) or "无",
+            ),
+            (
+                "当前可用能力",
+                "；".join(
+                    item for item in (
+                        "Windows 挂载卷文件浏览"
+                        if (part.get("FilesystemProbe") or {}).get("capabilities", {}).get("windows_volume_browse")
+                        else "",
+                        "HFS+ Catalog 只读目录元数据"
+                        if (part.get("FilesystemProbe") or {}).get("capabilities", {}).get("directory_browse")
+                        and str(detected_fs).casefold() in {"apple hfs+", "apple hfsx", "hfs+", "hfsx"}
+                        else "",
+                    ) if item
+                ) or "仅识别；当前无直接文件浏览后端",
+            ),
+            ("未开放能力", "检查/修复、格式化、扩缩容、克隆、解密、文件恢复和分区写入"),
             ("分区类型", str(part.get("PartitionTypeName") or "未知")),
             ("分区表", str(part.get("PartitionTableStyle") or layout.get("partition_table_style") or "未知")),
             ("分区类型 GUID", str(part.get("PartitionTypeGuid") or part.get("GptType") or "不可用")),
