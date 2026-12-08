@@ -60,6 +60,29 @@ class PartitionValidationStatusTests(unittest.TestCase):
         self.assertIn("BSD Disklabel 标签扇区：512 字节", result)
         self.assertIn("BSD Disklabel 类型名：test-disk", result)
 
+    def test_solaris_vtoc_checksum_and_geometry_metadata_are_displayed(self):
+        result = format_partition_validation({
+            "geometry_verified": True,
+            "partition_table_metadata": {
+                "geometry_verified": True,
+                "variant": "VTOC16",
+                "checksum_valid": True,
+                "version": 1,
+                "partition_count": 16,
+                "label_offset_bytes": 512,
+                "sector_size_bytes": 512,
+                "volume_name": "ROOTDISK",
+                "partition_addressing": "absolute sector offsets",
+            },
+        })
+        self.assertIn("Solaris VTOC16 XOR 校验：通过", result)
+        self.assertIn("Solaris VTOC16 版本：1", result)
+        self.assertIn("Solaris VTOC16 分区项：16", result)
+        self.assertIn("Solaris VTOC16 标签偏移：512 字节", result)
+        self.assertIn("Solaris VTOC16 扇区大小：512 字节", result)
+        self.assertIn("Solaris VTOC16 卷名：ROOTDISK", result)
+        self.assertIn("absolute sector offsets", result)
+
     def test_warning_list_is_bounded_and_reports_remaining_count(self):
         result = format_partition_validation({
             "geometry_verified": False,
