@@ -446,17 +446,6 @@ def _detect_partition_table(
             apm["metadata"],
         )
 
-    from .partition.tables.mbr import parse_mbr
-
-    mbr = parse_mbr(raw_disk, sector_size, disk_size_bytes, MBR_TYPE_NAMES)
-    if mbr is not None:
-        return (
-            mbr["style"],
-            mbr["partitions"],
-            "MBR 主分区表与 EBR 逻辑分区链",
-            mbr["metadata"],
-        )
-
     from .partition.tables.bsd import parse_bsd_disklabel
 
     bsd = parse_bsd_disklabel(
@@ -471,6 +460,17 @@ def _detect_partition_table(
             "BSD Disklabel 双重魔数、XOR 校验与分区项边界",
             bsd["metadata"],
         )
+    from .partition.tables.mbr import parse_mbr
+
+    mbr = parse_mbr(raw_disk, sector_size, disk_size_bytes, MBR_TYPE_NAMES)
+    if mbr is not None:
+        return (
+            mbr["style"],
+            mbr["partitions"],
+            "MBR 主分区表与 EBR 逻辑分区链",
+            mbr["metadata"],
+        )
+
     if len(first) >= 510 and first[508:510] in {b"\xDA\xBE", b"\xBE\xDA"}:
         return (
             "Solaris VTOC（已识别，分区解析待实现）",
