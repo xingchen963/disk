@@ -129,7 +129,7 @@ class BSDDisklabelParserTests(unittest.TestCase):
 
     def test_invalid_xor_checksum_retains_candidates_but_blocks_verification(self):
         disk, _ = self.make_disk()
-        disk.data[self.LABEL_OFFSET + 40] ^= 1
+        disk.data[self.LABEL_OFFSET + 24] ^= 1
         parsed = parse_bsd_disklabel(disk, len(disk.data), self.SECTOR)
         self.assertFalse(parsed["metadata"]["geometry_verified"])
         self.assertFalse(parsed["metadata"]["checksum_valid"])
