@@ -33,7 +33,7 @@ The application now:
 - Reads SMART data through smartmontools when the device/USB bridge supports passthrough. A SMART failure does not hide the physical disk or prevent partition inspection.
 - Reads Windows partition and volume metadata, including partitions without drive letters.
 - Reads a small number of metadata sectors from the physical disk in read-only mode. The packaged EXE requests Administrator elevation for this operation.
-- Parses GPT, MBR (including extended/logical partition chains), and Apple Partition Map (APM) partition layouts. APM parsing validates the DDM block geometry, every PM entry signature/count, the self-map extent, partition bounds and overlaps; the Apple_Free map entry is treated as unallocated space.
+- Parses GPT, MBR (including extended/logical partition chains), Apple Partition Map (APM), and standalone BSD Disklabel layouts. APM parsing validates the DDM block geometry, every PM entry signature/count, the self-map extent, partition bounds and overlaps; the Apple_Free map entry is treated as unallocated space. BSD Disklabel parsing validates dual magic, XOR checksum, bounded partition arrays, sector geometry, partition bounds and overlaps.
 - Identifies BSD disklabel and Solaris VTOC signatures, but does not yet parse their partition geometry.
 - Detects common file-system/container signatures: NTFS, FAT12/16/32, exFAT, ReFS signature candidate, BitLocker, ext2/3/4, XFS, Btrfs, APFS, HFS+, HFSX, Apple CoreStorage, LUKS, Linux Swap, LVM PV, UDF, and ISO 9660.
 - Windows Storage is the authoritative physical-disk inventory. SMART results only enrich Windows-confirmed disks; a successful empty Windows inventory stays empty, so stale smartctl aliases (for example `/dev/sdc`) cannot make safely removed devices reappear. SMART-only fallback is retained only when Windows disk enumeration itself fails.
@@ -47,7 +47,7 @@ The application now:
 - A file-system signature match is identification only. It does not mean that DiskRescue can mount, browse, repair, or recover that file system.
 - Linux LVM, RAID members, LUKS, BitLocker, and swap areas are identified as container/partition types where possible; their contents are not mounted or decrypted.
 - Tiny partitions receive a 30-pixel minimum visual width in the disk map; those pixels are borrowed from larger partition segments. This is only a visual aid: exact capacities are shown in the partition table.
-- Windows Storage natively reports GPT, MBR, or RAW. APM is parsed and structurally verified from raw sectors when its DDM and complete partition map pass validation. BSD disklabel and Solaris VTOC remain signature-only at this milestone.
+- Windows Storage natively reports GPT, MBR, or RAW. APM is parsed and structurally verified from raw sectors when its DDM and complete partition map pass validation. Standalone BSD Disklabels are structurally parsed when the supported layout and checksum pass validation; BSD disklabels embedded inside MBR FreeBSD/OpenBSD/NetBSD slices are not yet expanded into child partitions. Solaris VTOC remains signature-only at this milestone.
 - Unknown or damaged partition metadata is reported as unknown; the program must not guess a partition type or file system.
 
 ## Requirements
