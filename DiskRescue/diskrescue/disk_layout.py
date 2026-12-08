@@ -538,6 +538,19 @@ def _detect_partition_table(
                 or ("BSD Disklabel" if mbr_type in {0xA5, 0xA6, 0xA9} else "Solaris VTOC")
             )
             verified_nested = nested_metadata.get("geometry_verified") is True
+
+            # Nested disklabels occupy real sectors inside their parent MBR
+            # slice; propagate those extents to the top-level layout so later
+            # free-space planning cannot treat label/boot sectors as free.
+            top_metadata_extents = mbr["metadata"].setdefault("metadata_extents", [])
+            for extent in nested_metadata.get("metadata_extents") or []:
+                candidate_extent = {
+                    "start_bytes": _as_int(extent.get("start_bytes")),
+                    "size_bytes": _as_int(extent.get("size_bytes")),
+                }
+                if candidate_extent not in top_metadata_extents:
+                    top_metadata_extents.append(candidate_extent)
+            top_metadata_extents.sort(key=lambda item: item["start_bytes"])
             nested_parts = parsed_nested.get("partitions") or []
             parent["NestedPartitionTable"] = parsed_nested["style"]
             parent["IsContainer"] = bool(nested_parts)
