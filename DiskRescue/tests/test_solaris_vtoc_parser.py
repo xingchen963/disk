@@ -101,7 +101,7 @@ class SolarisVtocParserTests(unittest.TestCase):
         )
         self.assertEqual(
             [part["Size"] for part in parsed["partitions"]],
-            [64 * self.SECTOR, 200 * self.SECTOR],
+            [64 * self.SECTOR, 128 * self.SECTOR],
         )
         self.assertEqual(parsed["metadata"]["sectors_per_cylinder"], 64)
 
