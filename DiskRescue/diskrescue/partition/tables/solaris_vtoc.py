@@ -21,7 +21,7 @@ V8_VERSION_OFFSET = 128
 V8_VOLUME_OFFSET = 132
 V8_NPARTS_OFFSET = 140
 V8_TAGS_OFFSET = 142
-V8_SANITY_OFFSET = 188
+V8_SANITY_OFFSET = 186
 V8_NHEAD_OFFSET = 436
 V8_NSECT_OFFSET = 438
 V8_PARTITIONS_OFFSET = 444
@@ -107,6 +107,7 @@ def _add_partition(
     flags: int,
     total_sectors: int,
     variant: str,
+    parent_start_bytes: int = 0,
 ) -> None:
     if size_sectors == 0:
         return
@@ -124,7 +125,7 @@ def _add_partition(
     if tag == 5:
         return
 
-    start_bytes = start_sector * sector_size
+    start_bytes = parent_start_bytes + start_sector * sector_size
     size_bytes = size_sectors * sector_size
     occupied.append((start_bytes, start_bytes + size_bytes, index + 1))
     partitions.append({
@@ -132,8 +133,8 @@ def _add_partition(
         "SolarisSlice": f"s{index}",
         "Offset": start_bytes,
         "Size": size_bytes,
-        "FirstLBA": start_sector,
-        "LastLBA": end_sector - 1,
+        "FirstLBA": start_bytes // sector_size,
+        "LastLBA": (start_bytes + size_bytes - 1) // sector_size,
         "PartitionTypeGuid": "",
         "PartitionTypeName": _tag_name(tag),
         "SolarisTag": tag,
@@ -172,6 +173,7 @@ def _parse_vtoc8(
     label_offset: int,
     disk_size_bytes: int,
     logical_sector_size: int,
+    parent_start_bytes: int = 0,
 ) -> dict[str, Any]:
     result = _base_result("VTOC8", label_offset)
     metadata = result["metadata"]
@@ -249,6 +251,7 @@ def _parse_vtoc8(
             flags=flags,
             total_sectors=total_sectors,
             variant="VTOC8",
+            parent_start_bytes=parent_start_bytes,
         )
 
     _check_overlaps(occupied, warnings)
@@ -284,6 +287,7 @@ def _parse_vtoc16(
     label_offset: int,
     disk_size_bytes: int,
     logical_sector_size: int,
+    parent_start_bytes: int = 0,
 ) -> dict[str, Any]:
     result = _base_result("VTOC16", label_offset)
     metadata = result["metadata"]
@@ -348,6 +352,7 @@ def _parse_vtoc16(
             flags=flags,
             total_sectors=total_sectors,
             variant="VTOC16",
+            parent_start_bytes=parent_start_bytes,
         )
 
     _check_overlaps(occupied, warnings)
@@ -379,37 +384,54 @@ def parse_solaris_vtoc(
     disk_size_bytes: int,
     logical_sector_size: int = 512,
     label_offsets: list[int] | tuple[int, ...] | None = None,
+    *,
+    parent_start_bytes: int = 0,
+    parent_size_bytes: int | None = None,
+    parent_partition_number: int | None = None,
 ) -> dict[str, Any] | None:
-    """Parse standalone VTOC8/VTOC16 labels without any write operations.
+    """Parse standalone or MBR-embedded VTOC8/VTOC16 labels read-only.
 
-    VTOC8 is probed at byte offset 0. VTOC16 is probed at one logical device
-    sector, matching DK_LABEL_LOC=1. An embedded label inside an MBR Solaris
-    slice is intentionally left for a later nested-partition stage.
+    VTOC8 is probed at the virtual-disk start; VTOC16 is probed one logical
+    device sector after it. When parent bounds are supplied, all VTOC slice
+    offsets are interpreted within that MBR Solaris partition and translated
+    back to absolute disk byte offsets.
     """
     try:
         disk_size = int(disk_size_bytes)
         logical_sector = int(logical_sector_size)
+        parent_start = int(parent_start_bytes)
+        parent_size = disk_size - parent_start if parent_size_bytes is None else int(parent_size_bytes)
     except (TypeError, ValueError):
         return None
     if disk_size < LABEL_SIZE or logical_sector < MIN_SECTOR_SIZE:
         return None
     if logical_sector & (logical_sector - 1) or logical_sector > MAX_SECTOR_SIZE:
         return None
+    parent_end = parent_start + parent_size
+    if (
+        parent_start < 0 or parent_size < LABEL_SIZE
+        or parent_end > disk_size or parent_end <= parent_start
+        or parent_start % logical_sector
+    ):
+        return None
 
     if label_offsets is None:
-        candidates = [(0, "VTOC8"), (logical_sector, "VTOC16")]
+        candidates = [(parent_start, "VTOC8"), (parent_start + logical_sector, "VTOC16")]
     else:
-        supplied = [int(value) for value in label_offsets]
         candidates = []
-        for offset in supplied:
-            if offset == 0:
+        for value in label_offsets:
+            try:
+                offset = int(value)
+            except (TypeError, ValueError):
+                continue
+            if offset == parent_start:
                 candidates.append((offset, "VTOC8"))
-            elif offset == logical_sector:
+            elif offset == parent_start + logical_sector:
                 candidates.append((offset, "VTOC16"))
 
     found: list[dict[str, Any]] = []
     for label_offset, variant in candidates:
-        if label_offset < 0 or label_offset + LABEL_SIZE > disk_size:
+        if label_offset < parent_start or label_offset + LABEL_SIZE > parent_end:
             continue
         label = raw_disk.read(label_offset, LABEL_SIZE)
         if len(label) != LABEL_SIZE:
@@ -417,9 +439,28 @@ def parse_solaris_vtoc(
         if struct.unpack_from(">H", label, MAGIC_OFFSET)[0] != DKL_MAGIC:
             continue
         if variant == "VTOC8":
-            found.append(_parse_vtoc8(label, label_offset, disk_size, logical_sector))
+            parsed = _parse_vtoc8(
+                label, label_offset, parent_size, logical_sector, parent_start
+            )
         else:
-            found.append(_parse_vtoc16(label, label_offset, disk_size, logical_sector))
+            parsed = _parse_vtoc16(
+                label, label_offset, parent_size, logical_sector, parent_start
+            )
+        parsed["metadata"].update({
+            "parent_start_bytes": parent_start,
+            "parent_size_bytes": parent_size,
+            "parent_partition_number": parent_partition_number,
+            "nested": parent_partition_number is not None,
+        })
+        for part in parsed["partitions"]:
+            part["ParentPartitionNumber"] = parent_partition_number
+            part["ParentPartitionType"] = "MBR Solaris"
+            part["PartitionDepth"] = 1
+            part["PartitionDisplayNumber"] = (
+                f"{parent_partition_number}/{part['SolarisSlice']}"
+                if parent_partition_number is not None else part["SolarisSlice"]
+            )
+        found.append(parsed)
 
     if not found:
         return None
@@ -427,10 +468,16 @@ def parse_solaris_vtoc(
         ambiguous = _base_result("VTOC", -1)
         ambiguous["style"] = "Solaris VTOC（候选歧义）"
         ambiguous["metadata"]["warnings"].append(
-            "both standalone VTOC8 and VTOC16 label locations contain valid magic; selection is ambiguous"
+            "both VTOC8 and VTOC16 label locations contain valid magic; selection is ambiguous"
         )
         ambiguous["metadata"]["candidate_offsets"] = [
             item["metadata"]["label_offset_bytes"] for item in found
         ]
+        ambiguous["metadata"].update({
+            "parent_start_bytes": parent_start,
+            "parent_size_bytes": parent_size,
+            "parent_partition_number": parent_partition_number,
+            "nested": parent_partition_number is not None,
+        })
         return ambiguous
     return found[0]
