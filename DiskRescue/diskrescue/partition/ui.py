@@ -336,7 +336,11 @@ class PartitionManagerPage(QWidget):
             f"{style} · {len(parts)} 个分区"
         )
         self._set_device_identity(device)
-        self.partition_map.set_data(parts, total)
+        map_parts = [
+            part for part in parts
+            if not part.get("IsContainer") and not part.get("IsUnverifiedCandidate")
+        ]
+        self.partition_map.set_data(map_parts, total)
         self.partition_table.setRowCount(len(parts))
 
         for row, part in enumerate(parts):
@@ -363,8 +367,14 @@ class PartitionManagerPage(QWidget):
                 flags.append("离线")
             if part.get("IsLogical"):
                 flags.append("逻辑分区")
+            if part.get("IsContainer"):
+                flags.append("分区容器")
+            if part.get("IsNestedPartition"):
+                flags.append("嵌套分区")
+            if part.get("IsUnverifiedCandidate"):
+                flags.append("几何未验证")
             values = [
-                str(part.get("PartitionNumber", row + 1)),
+                str(part.get("PartitionDisplayNumber") or part.get("PartitionNumber", row + 1)),
                 f"{drive}:" if drive else "—",
                 str(name),
                 str(part.get("PartitionTableStyle") or style),
@@ -401,12 +411,19 @@ class PartitionManagerPage(QWidget):
         offset = int(part.get("Offset") or 0)
         size = int(part.get("Size") or 0)
         rows = [
-            ("分区编号", part.get("PartitionNumber", row + 1)),
+            ("分区编号", part.get("PartitionDisplayNumber") or part.get("PartitionNumber", row + 1)),
             ("盘符", part.get("DriveLetter") or "无"),
             ("分区名称", part.get("PartitionName") or part.get("FileSystemLabel") or "无"),
             ("分区表", part.get("PartitionTableStyle") or self._layout.get("partition_table_style") or "未知"),
             ("分区类型", part.get("PartitionTypeName") or "未知"),
             ("分区类型 GUID", part.get("PartitionTypeGuid") or part.get("GptType") or "不可用"),
+            ("分区层级", (
+                f"内嵌于 MBR 分区 {part.get('ParentPartitionNumber')}"
+                if part.get("IsNestedPartition") else
+                "包含子分区的容器" if part.get("IsContainer") else
+                "MBR 逻辑分区" if part.get("IsLogical") else "顶层分区"
+            )),
+            ("嵌套分区表", part.get("NestedPartitionTable") or part.get("PartitionTableStyle") or "无"),
             ("MBR 类型代码", part.get("MbrType") or "不适用"),
             (
                 "分区层级",
@@ -430,8 +447,9 @@ class PartitionManagerPage(QWidget):
         for index, (key, value) in enumerate(rows):
             self.details.setItem(index, 0, QTableWidgetItem(str(key)))
             self.details.setItem(index, 1, QTableWidgetItem(str(value)))
+        display_number = part.get("PartitionDisplayNumber") or part.get("PartitionNumber", row + 1)
         self.detail_hint.setText(
-            f"分区 {part.get('PartitionNumber', row + 1)} · {human_bytes(size)}"
+            f"分区 {display_number} · {human_bytes(size)}"
         )
 
     def clear_disk(self):
