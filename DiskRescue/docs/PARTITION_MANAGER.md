@@ -82,21 +82,37 @@
 
 
 ## BSD Disklabel 严格只读解析阶段
-- 当前实现解析独立磁盘上的 BSD Disklabel 候选位置：设备块 1 起始处，以及少量历史 block 0 内偏移；采用双重 DISKMAGIC 确认，不能只凭单个魔数认定标签。
-- 校验标签扇区大小、分区项数量上限、标签长度、XOR 校验、磁盘声明扇区数、分区边界、标签元数据扇区重叠和分区之间重叠。
+- 独立磁盘候选位置包括设备块 1 起始处，以及少量历史 block 0 内偏移；MBR 内嵌 BSD Disklabel 则限定在对应 slice 的起始区域内探测。采用双重 DISKMAGIC 确认，不能只凭单个魔数认定标签。
+- 校验标签扇区大小、分区项数量上限、标签长度、XOR 校验、磁盘声明扇区数、分区边界、标签元数据扇区重叠和分区之间重叠；嵌套解析额外限制标签和所有子分区不得越过父 MBR slice。
 - 支持经典 32 位分区大小/偏移布局，以及 d_version=1 的扩展高位字段；未知版本、扇区大小与设备逻辑扇区不一致或校验失败时保留可读候选，但 geometry_verified=false。
-- 分区项按 BSD 字母编号映射为 1 起始的内部编号，并保留原始字母、文件系统类型代码和类型名称；unused 项不作为数据分区显示。
-- 只解析独立 BSD Disklabel。位于 MBR FreeBSD/OpenBSD/NetBSD slice 内部的嵌套 disklabel 子分区展开尚未接入；当前仍显示外层 MBR 分区并按其类型标识。
+- 分区项按 BSD 字母编号映射为 1 起始的内部编号，并保留原始字母、文件系统类型代码、类型名称和父分区编号；unused 项不作为数据分区显示。
+- MBR FreeBSD（0xA5）、OpenBSD（0xA6）和 NetBSD（0xA9）slice 会尝试展开内嵌 Disklabel。FreeBSD 的传统 c 分区 offset 为 0 时，子分区起始值按父 slice 相对偏移解释；OpenBSD/NetBSD 的分区起始值按磁盘绝对扇区解释，但同样必须落在父 slice 内。不能仅因 MBR 类型码就认定嵌套表存在，仍要求内嵌双魔数、结构字段和校验匹配。
+- UI 将父 MBR slice 和嵌套 BSD 子分区分别列出，以父分区编号加 BSD 分区字母展示层级；父容器不在磁盘容量图上重复计数。嵌套标签元数据范围会合并进顶层保留元数据范围。
 - 本阶段只读，不实现 BSD Disklabel 写入、初始化、修复或子分区操作。
-- 测试覆盖 little-/big-endian 标签、block 1 与历史偏移、双重魔数、XOR checksum、版本 1 高位字段、未知版本、越界、重叠、标签元数据重叠、扇区大小不一致、多个候选歧义及检测集成。
+- 测试覆盖 little-/big-endian 标签、block 1 与历史偏移、双重魔数、XOR checksum、版本 1 高位字段、未知版本、越界、重叠、标签元数据重叠、扇区大小不一致、多个候选歧义，以及 FreeBSD 相对偏移和 OpenBSD 绝对偏移的嵌套集成。
 
 
 ## Solaris VTOC8/VTOC16 严格只读解析阶段
-- 当前实现只解析独立磁盘上的 Sun/Solaris 磁盘标签，不展开 MBR Solaris 分区内部的嵌套 VTOC。VTOC8 候选位于字节偏移 0；VTOC16 候选位于设备逻辑扇区 1（字节偏移等于逻辑扇区大小）。
+- 独立磁盘的 VTOC8 候选位于字节偏移 0；独立磁盘的 VTOC16 候选位于设备逻辑扇区 1（字节偏移等于逻辑扇区大小）。
+- Solaris x86 的 MBR slice 中，第一个扇区是 pboot，VTOC 标签区位于父 slice 的后续扇区。嵌套解析从父 slice 起始偏移加一个逻辑扇区的位置读取 512 字节标签，并按 VTOC8/VTOC16 自身结构字段判型，而不是把同一物理位置固定当成某一种格式。
 - 两种格式的磁盘标签均为 512 字节，标签尾部使用 DKL_MAGIC（0xDABE）和 16 位 XOR 校验。校验覆盖整个 512 字节标签，包含 checksum 字段；校验异或结果必须为 0。
-- VTOC8 的 slice 起点以柱面表示，必须乘以磁头数和每磁道扇区数换算为绝对扇区偏移；slice 长度以扇区数表示。没有 SVR4 VTOC 字段的旧式标签按 8 项 cylinder map 读取，但仍要求标签魔数、校验和 CHS 几何有效。
+- VTOC8 的 slice 起点以柱面表示，必须乘以磁头数和每磁道扇区数换算为相对扇区偏移；slice 长度以扇区数表示。没有 SVR4 VTOC 字段的旧式标签按 8 项 cylinder map 读取，但仍要求标签魔数、校验和 CHS 几何有效。
 - VTOC16 使用 VTOC sanity、版本、扇区大小和分区项数量字段；每个 12 字节记录包含 tag、flags、起始扇区和长度，起始位置不再按柱面换算。
+- 嵌套 slice 的相对地址会转换为物理磁盘绝对字节偏移，并限制在父 MBR slice 内。父 slice 起始的 pboot 扇区及后续 VTOC 保留区域会记录为元数据范围，不计入后续可用空间。
 - 解析器记录 Solaris slice 编号、tag/flags、卷名、地址方式、标签偏移、扇区几何和标签元数据范围。tag=5 的传统 whole-disk/backup slice 不作为普通数据分区展示，但仍校验其扇区边界。
 - 校验标签 XOR、sanity、版本、分区项数量、逻辑扇区大小、VTOC8 CHS 几何、slice 磁盘边界和 slice 之间的重叠；任一校验失败时保留可读候选并将 geometry_verified 置为 false。
-- 本阶段只读，不实现 VTOC 写入、初始化、修复或 Solaris slice 内文件系统操作。MBR Solaris 类型分区内的嵌套 VTOC，以及 VTOC slice 的递归识别留待后续阶段。
-- 测试覆盖 VTOC8 柱面换算、VTOC16 直接扇区寻址、whole-disk slice 过滤、XOR 错误、CHS 无效、扇区大小不一致、分区越界、重叠、数量上限、候选位置歧义和检测集成。
+- 当前支持独立 VTOC8/VTOC16，以及 MBR Solaris x86 slice（0x82/0xBF）内部的 VTOC。0x82 也用于 Linux swap，因此只有签名和 VTOC 结构字段匹配时才尝试展开；GPT 中的 Solaris 容器、VTOC slice 内再嵌套其他分区表和写入/修复操作不在当前范围。
+- 本阶段只读，不实现 VTOC 写入、初始化、修复或 Solaris slice 内文件系统操作。
+- 测试覆盖 VTOC8 柱面换算、VTOC16 直接扇区寻址、whole-disk slice 过滤、XOR 错误、CHS 无效、扇区大小不一致、分区越界、重叠、数量上限、候选位置歧义，以及两类 VTOC 嵌入 MBR Solaris slice 的解析集成。
+
+## 阶段 2 验收状态：分区表只读解析
+- GPT：已实现主/备份 Header 和分区项 CRC32、主备一致性、保护 MBR、边界/重叠检查，以及损坏候选的未验证降级。
+- MBR/EBR：已实现四个主分区槽、扩展容器、受限 EBR 链、逻辑分区、循环/越界/签名检查和元数据扇区登记。
+- APM：已实现 DDM、PM 映射项、self-map、Apple_Free、块大小/映射上限、边界/重叠检查。
+- BSD Disklabel：已实现独立标签及 MBR FreeBSD/OpenBSD/NetBSD slice 内嵌标签的只读解析和父范围限制。
+- Solaris VTOC：已实现独立 VTOC8/VTOC16，以及 MBR Solaris x86 slice 内嵌 VTOC 的只读解析和父范围限制。
+- 嵌套子分区会显示父子关系；父容器不会在容量图上与子分区重复计数；嵌套标签保留扇区纳入顶层元数据范围。
+- 本阶段的验收依据是内存镜像单元测试、Python 编译/导入检查和主窗口构造检查。自动化通过不代表已经完成所有真实硬件布局验证。
+- APM、BSD 和 Solaris 的真实设备样本尚未完成验证；尚无真实 APM/BSD/Solaris 设备实测结论。当前所有分区表处理保持只读，任何分区表写入、修复、格式化、移动和调整均未开放。
+- 第二阶段之后进入阶段 3：文件系统识别与能力探测。后续再考虑虚拟磁盘集成测试、真实设备验证和安全写入事务；不得因为 geometry_verified=True 就提前启用尚未实现的写入后端。
+
