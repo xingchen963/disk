@@ -235,7 +235,7 @@ class SolarisVtocParserTests(unittest.TestCase):
         if variant == "VTOC8":
             template = self.make_vtoc8(total_sectors=parent_size_sectors)
             label = bytes(template.data[:512])
-            label_offset = parent_start
+            label_offset = parent_start + self.SECTOR
             mbr_type = 0x82
         else:
             template = self.make_vtoc16(total_sectors=parent_size_sectors)
