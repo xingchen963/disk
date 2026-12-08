@@ -460,6 +460,18 @@ def _detect_partition_table(
             "BSD Disklabel 双重魔数、XOR 校验与分区项边界",
             bsd["metadata"],
         )
+
+    from .partition.tables.solaris_vtoc import parse_solaris_vtoc
+
+    solaris = parse_solaris_vtoc(raw_disk, disk_size_bytes, sector_size)
+    if solaris is not None:
+        return (
+            solaris["style"],
+            solaris["partitions"],
+            "Solaris VTOC8/VTOC16 标签魔数、整标签 XOR 校验与分区边界",
+            solaris["metadata"],
+        )
+
     from .partition.tables.mbr import parse_mbr
 
     mbr = parse_mbr(raw_disk, sector_size, disk_size_bytes, MBR_TYPE_NAMES)
@@ -469,14 +481,6 @@ def _detect_partition_table(
             mbr["partitions"],
             "MBR 主分区表与 EBR 逻辑分区链",
             mbr["metadata"],
-        )
-
-    if len(first) >= 510 and first[508:510] in {b"\xDA\xBE", b"\xBE\xDA"}:
-        return (
-            "Solaris VTOC（已识别，分区解析待实现）",
-            [],
-            "Solaris VTOC 签名",
-            {"geometry_verified": False, "warnings": ["Solaris VTOC parser not implemented"]},
         )
 
     windows_style = str(disk_row.get("PartitionStyle") or "RAW")
