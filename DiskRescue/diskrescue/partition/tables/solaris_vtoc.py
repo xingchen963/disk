@@ -207,8 +207,8 @@ def _parse_vtoc8(
             warnings.append("Solaris VTOC8 sanity marker is invalid")
         if version != 1:
             warnings.append(f"Solaris VTOC8 version {version} is not supported")
-        if nparts > V8_PARTITION_LIMIT:
-            warnings.append("Solaris VTOC8 partition count exceeds 8 entries")
+        if not 0 < nparts <= V8_PARTITION_LIMIT:
+            warnings.append("Solaris VTOC8 partition count is zero or exceeds 8 entries")
         partition_count = min(nparts, V8_PARTITION_LIMIT)
 
     if logical_sector_size < MIN_SECTOR_SIZE or logical_sector_size > MAX_SECTOR_SIZE:
@@ -314,8 +314,8 @@ def _parse_vtoc16(
         warnings.append("Solaris VTOC16 sanity marker is invalid")
     if version != 1:
         warnings.append(f"Solaris VTOC16 version {version} is not supported")
-    if nparts > V16_PARTITION_LIMIT:
-        warnings.append("Solaris VTOC16 partition count exceeds 16 entries")
+    if not 0 < nparts <= V16_PARTITION_LIMIT:
+        warnings.append("Solaris VTOC16 partition count is zero or exceeds 16 entries")
     partition_count = min(nparts, V16_PARTITION_LIMIT)
 
     if (
