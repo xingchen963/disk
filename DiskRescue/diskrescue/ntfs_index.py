@@ -886,6 +886,10 @@ def build_ntfs_index(
     handle = None
     record_count = 0
     root_frn = ""
+    journal_at_start: dict[str, int] | None = None
+    journal_warning = ""
+    journal_final: dict[str, int] | None = None
+    journal_last_usn = 0
     batch: list[tuple[Any, ...]] = []
     cancelled = False
     try:
@@ -894,6 +898,15 @@ def build_ntfs_index(
             kernel32, handle = _open_volume_read_only(root_path)
         except OSError as exc:
             raise OSError(f"无法以只读方式打开卷：{exc}") from exc
+
+        try:
+            journal_at_start = _query_usn_journal_handle(kernel32, handle)
+            journal_last_usn = int(journal_at_start["next_usn"])
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == ERROR_JOURNAL_NOT_ACTIVE:
+                journal_warning = "该卷未启用 USN Journal；本次索引只能作为快照使用。"
+            else:
+                journal_warning = f"无法查询 USN Journal；本次索引只能作为快照使用：{exc}"
 
         device_io = kernel32.DeviceIoControl
         from ctypes import wintypes
@@ -998,6 +1011,35 @@ def build_ntfs_index(
                 "is_dir=excluded.is_dir, is_reparse=excluded.is_reparse",
                 batch,
             )
+        # MFT enumeration is not atomic. Replay all Journal changes since
+        # the initial NextUsn before publishing the snapshot, so creates,
+        # deletes and renames that raced the scan are not silently lost.
+        journal_sync_totals = {"inserted_or_updated": 0, "deleted": 0, "ignored": 0, "records": 0}
+        if journal_at_start is not None:
+            try:
+                journal_final = _query_usn_journal_handle(kernel32, handle)
+            except OSError as exc:
+                raise NTFSIndexNeedsRebuild(
+                    f"MFT 枚举期间 USN Journal 不可用，无法确认索引一致性：{exc}"
+                ) from exc
+            continuity = check_journal_continuity(
+                int(journal_at_start["journal_id"]), journal_last_usn, journal_final
+            )
+            if not continuity["ok"]:
+                raise NTFSIndexNeedsRebuild(
+                    "MFT 枚举期间 USN Journal 发生断档：" + continuity["reason"]
+                )
+            connection.execute("BEGIN")
+            journal_last_usn, journal_sync_totals = _read_journal_range(
+                kernel32, handle, journal_last_usn,
+                int(journal_final["next_usn"]),
+                int(journal_at_start["journal_id"]),
+                connection, False,
+                cancel_check=cancel_check,
+                progress_callback=progress_callback,
+            )
+            connection.commit()
+
         connection.execute("CREATE INDEX IF NOT EXISTS entries_name_idx ON entries(name_fold)")
         fts_enabled = False
         try:
@@ -1017,11 +1059,20 @@ def build_ntfs_index(
             "root_path": os.path.abspath(root_path),
             "volume_serial": serial,
             "root_frn": root_frn or NTFS_ROOT_FILE_REFERENCE,
-            "record_count": str(record_count),
+            "record_count": str(connection.execute("SELECT COUNT(*) FROM entries").fetchone()[0]),
             "indexed_at": str(time.time()),
             "fts_enabled": "1" if fts_enabled else "0",
-            "index_format": "1",
-            "freshness": "full-scan-only; USN delta integration pending",
+            "index_format": "2",
+            "journal_available": "1" if journal_at_start is not None else "0",
+            "journal_id": str(journal_at_start["journal_id"]) if journal_at_start is not None else "0",
+            "last_usn": str(journal_last_usn if journal_at_start is not None else 0),
+            "journal_first_usn": str(journal_final["first_usn"]) if journal_final is not None else "0",
+            "journal_next_usn": str(journal_final["next_usn"]) if journal_final is not None else "0",
+            "freshness": (
+                "USN Journal synchronized at initial build"
+                if journal_at_start is not None
+                else "full-scan snapshot; USN Journal unavailable"
+            ),
         })
         connection.commit()
         connection.close()
@@ -1034,6 +1085,9 @@ def build_ntfs_index(
             "ok": True, "cancelled": False, "records": record_count,
             "fts_enabled": fts_enabled, "elapsed_seconds": elapsed,
             "db_path": destination, "error": "",
+            "journal_available": journal_at_start is not None,
+            "journal_records_replayed": int(journal_sync_totals["records"]),
+            "warning": journal_warning,
         }
     except Exception as exc:
         return {"ok": False, "cancelled": cancelled, "records": record_count,
