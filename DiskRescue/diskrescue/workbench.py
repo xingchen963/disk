@@ -286,6 +286,7 @@ class MainWindow(QMainWindow):
         self._available_hfs_reports: list[dict[str, Any]] = []
         self._browser_kind = "none"
         self._browser_root = ""
+        self._browser_ntfs_db_path = ""
         self._browser_path = ""
         self._browser_history: list[str] = []
         self._browser_report: dict[str, Any] | None = None
@@ -833,8 +834,13 @@ class MainWindow(QMainWindow):
 
         search_row = QHBoxLayout()
         self.file_search_edit = QLineEdit()
-        self.file_search_edit.setPlaceholderText("按文件名搜索；NTFS 首次使用先建立 MFT 索引")
+        self.file_search_edit.setPlaceholderText("输入文件名实时搜索；NTFS 首次使用先建立 MFT 索引")
         self.file_search_edit.returnPressed.connect(self._search_windows_volume)
+        self.file_search_edit.textEdited.connect(self._schedule_indexed_ntfs_search)
+        self.file_search_debounce_timer = QTimer(self)
+        self.file_search_debounce_timer.setSingleShot(True)
+        self.file_search_debounce_timer.setInterval(220)
+        self.file_search_debounce_timer.timeout.connect(self._search_windows_volume)
         self.file_search_button = QPushButton("搜索")
         self.file_search_button.clicked.connect(self._search_windows_volume)
         self.file_index_button = QPushButton("建立 / 重建 NTFS 索引")
@@ -1755,6 +1761,7 @@ class MainWindow(QMainWindow):
         )
 
     def _reset_file_browser(self, message):
+        self.file_search_debounce_timer.stop()
         self._browser_generation += 1
         for worker in self._search_workers.values():
             if worker.isRunning():
@@ -1763,6 +1770,7 @@ class MainWindow(QMainWindow):
         self._directory_cache.clear()
         self._browser_kind = "none"
         self._browser_root = ""
+        self._browser_ntfs_db_path = ""
         self._browser_path = ""
         self._browser_history = []
         self._browser_report = None
@@ -1801,13 +1809,20 @@ class MainWindow(QMainWindow):
             self.file_search_button.setEnabled(True)
             self.file_search_clear_button.setEnabled(True)
             try:
-                self.file_index_button.setEnabled(is_ntfs_volume(root))
+                if is_ntfs_volume(root):
+                    self._browser_ntfs_db_path = index_path_for_volume(root)
+                    self.file_index_button.setEnabled(True)
+                else:
+                    self._browser_ntfs_db_path = ""
+                    self.file_index_button.setEnabled(False)
             except Exception:
+                self._browser_ntfs_db_path = ""
                 self.file_index_button.setEnabled(False)
             self._navigate_windows_directory(root, add_history=False)
             return
 
         if hfs_report and not hfs_report.get("error"):
+            self._browser_ntfs_db_path = ""
             self._browser_kind = "hfs"
             self._browser_report = hfs_report
             self._browser_path = "/"
@@ -1847,6 +1862,7 @@ class MainWindow(QMainWindow):
         self.file_go_button.setEnabled(self._browser_kind in {"windows", "hfs"})
 
     def _navigate_windows_directory(self, path, add_history=True):
+        self.file_search_debounce_timer.stop()
         target = os.path.abspath(os.path.normpath(path))
         if not self._browser_root or not self._path_is_within_root(target, self._browser_root):
             self.file_summary.setText("访问路径超出当前分区范围，已阻止。")
@@ -1890,7 +1906,25 @@ class MainWindow(QMainWindow):
         worker.finished.connect(worker.deleteLater)
         worker.start()
 
+    def _schedule_indexed_ntfs_search(self, text: str):
+        # Only switch to Everything-style live search after a completed local
+        # MFT snapshot exists. The first use must remain an explicit full build.
+        if not str(text).strip():
+            self.file_search_debounce_timer.stop()
+            if self._browser_search_active:
+                self._clear_file_search()
+            return
+        if (
+            self._browser_kind != "windows"
+            or not self._browser_ntfs_db_path
+            or not os.path.isfile(self._browser_ntfs_db_path)
+        ):
+            self.file_search_debounce_timer.stop()
+            return
+        self.file_search_debounce_timer.start()
+
     def _search_windows_volume(self):
+        self.file_search_debounce_timer.stop()
         query = self.file_search_edit.text().strip()
         if not query:
             self.statusBar().showMessage("请输入要搜索的文件名或文件夹名。")
@@ -2027,6 +2061,7 @@ class MainWindow(QMainWindow):
             self._search_workers.pop(token, None)
 
     def _clear_file_search(self):
+        self.file_search_debounce_timer.stop()
         if self._browser_kind != "windows":
             return
         self.file_search_edit.clear()
