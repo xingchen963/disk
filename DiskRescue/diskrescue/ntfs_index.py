@@ -401,15 +401,21 @@ class NTFSIndex:
         if max_results <= 0:
             return {"entries": [], "scanned": 0, "truncated": False,
                     "warnings": [], "error": "搜索结果上限必须大于零。"}
+        rows = None
         if self.fts_enabled and len(needle) >= 3:
             phrase = '"' + needle.replace('"', '""') + '"'
-            rows = self._connection.execute(
-                "SELECT e.* FROM names_fts "
-                "JOIN entries e ON e.row_id=names_fts.rowid "
-                "WHERE names_fts MATCH ? LIMIT ?",
-                (phrase, max_results + 1),
-            ).fetchall()
-        else:
+            try:
+                rows = self._connection.execute(
+                    "SELECT e.* FROM names_fts "
+                    "JOIN entries e ON e.row_id=names_fts.rowid "
+                    "WHERE names_fts MATCH ? LIMIT ?",
+                    (phrase, max_results + 1),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                # A query containing unusual punctuation can be rejected by
+                # the FTS query parser. Keep search correct with the fallback.
+                rows = None
+        if rows is None:
             rows = self._connection.execute(
                 "SELECT * FROM entries WHERE instr(name_fold, ?) > 0 LIMIT ?",
                 (needle, max_results + 1),
