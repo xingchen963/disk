@@ -122,7 +122,15 @@ class DirectoryReadWorker(QThread):
         except Exception:
             result = None
         if result is None or result.get("error"):
+            fallback_warning = ""
+            if "sync" in locals() and sync:
+                fallback_warning = str(
+                    sync.get("error") or
+                    "USN Journal 同步失败；当前目录改用 Windows 实时目录读取。"
+                )
             result = list_windows_directory(self.path, self.root_path)
+            if fallback_warning and result and not result.get("error"):
+                result.setdefault("warnings", []).append(fallback_warning)
         self.completed.emit(self.token, result)
 
 
@@ -146,6 +154,7 @@ class DirectorySearchWorker(QThread):
                 db_path = index_path_for_volume(self.root_path)
                 index_built = self.force_rebuild or not os.path.isfile(db_path)
                 sync_result = None
+                build_result = None
                 if not index_built:
                     sync_result = synchronize_ntfs_index(
                         self.root_path,
@@ -155,6 +164,15 @@ class DirectorySearchWorker(QThread):
                     )
                     if sync_result.get("needs_rebuild"):
                         index_built = True
+                    elif not sync_result.get("ok"):
+                        result = {
+                            "entries": [], "scanned": 0, "truncated": False,
+                            "cancelled": bool(sync_result.get("cancelled")),
+                            "warnings": [],
+                            "error": sync_result.get("error") or "USN Journal 同步失败；未返回可能过期的索引结果。",
+                        }
+                        self.completed.emit(self.token, result)
+                        return
                 if index_built:
                     build_result = build_ntfs_index(
                         self.root_path,
@@ -200,8 +218,13 @@ class DirectorySearchWorker(QThread):
                         result["warnings"].append(str(sync_result["warning"]))
                     if sync_result and sync_result.get("error") and not sync_result.get("needs_rebuild"):
                         result["warnings"].append(str(sync_result["error"]))
-                    if build_result.get("warning"):
+                    if build_result and build_result.get("warning"):
                         result["warnings"].append(str(build_result["warning"]))
+                    if sync_result and sync_result.get("needs_rebuild"):
+                        result["warnings"].append(
+                            "原索引无法连续增量同步，已自动执行全量 MFT 重建："
+                            + str(sync_result.get("error") or "USN Journal 不连续。")
+                        )
                     if sync_result and sync_result.get("supported") is False:
                         result["warnings"].append(
                             "该卷没有可用的 USN Journal；索引不能自动跟踪文件变化。"
