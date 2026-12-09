@@ -475,15 +475,17 @@ class NTFSIndex:
 
         parent_cache: dict[str, str] = {self.root_frn: self.root_path}
 
-        def path_for_parent(parent_frn: str) -> str:
+        def path_for_parent(parent_frn: str) -> str | None:
             cached = parent_cache.get(parent_frn)
             if cached is not None:
                 return cached
             parts: list[str] = []
             current = parent_frn
             seen: set[str] = set()
+            reached_root = False
             for _ in range(128):
                 if current == self.root_frn:
+                    reached_root = True
                     break
                 if current in seen:
                     break
@@ -497,6 +499,8 @@ class NTFSIndex:
                     break
                 parts.append(str(item["name"]))
                 current = str(item["parent_frn"])
+            if not reached_root:
+                return None
             full_path = os.path.join(self.root_path, *reversed(parts))
             parent_cache[parent_frn] = full_path
             return full_path
@@ -504,6 +508,8 @@ class NTFSIndex:
         entries = []
         for row in rows:
             parent_path = path_for_parent(str(row["parent_frn"]))
+            if parent_path is None:
+                continue
             entry = self._row_to_entry(row, parent_path)
             if not entry["is_link"]:
                 entries.append(entry)
@@ -741,9 +747,9 @@ def _read_journal_range(
         if progress_callback is not None:
             progress_callback(totals["records"])
         if next_usn <= cursor:
-            if records:
-                raise NTFSIndexNeedsRebuild("USN Journal 没有推进读取位置，不能证明增量完整。")
-            break
+            raise NTFSIndexNeedsRebuild(
+                "USN Journal 没有推进读取位置，不能证明增量完整。"
+            )
         cursor = next_usn
     return cursor, totals
 
@@ -769,6 +775,11 @@ def synchronize_ntfs_index(
         metadata = dict(connection.execute("SELECT key, value FROM metadata"))
         if metadata.get("state") != "ready":
             return {"ok": False, "needs_rebuild": True, "error": "NTFS 索引未完整建立。"}
+        if metadata.get("index_format") != "2":
+            return {
+                "ok": False, "needs_rebuild": True,
+                "error": "NTFS 索引格式较旧，需要重建后才能启用 USN 增量同步。",
+            }
         if os.path.normcase(os.path.abspath(metadata.get("root_path", ""))) != os.path.normcase(os.path.abspath(root_path)):
             return {"ok": False, "needs_rebuild": True, "error": "NTFS 索引与当前卷路径不匹配。"}
         current_serial = volume_identity(root_path)
