@@ -11,6 +11,7 @@ import ctypes
 import os
 import sqlite3
 import struct
+import stat
 import tempfile
 import time
 from datetime import datetime, timedelta
@@ -317,6 +318,39 @@ class NTFSIndex:
             identifier = int(frn_text, 16)
         except ValueError:
             identifier = None
+
+        size = None
+        modified = _filetime_to_local(int(row["timestamp"]))
+        created = "索引未提供"
+        # The USN record does not carry file length. Read metadata for the
+        # bounded set of rows being rendered, without following reparse points.
+        if not is_reparse:
+            try:
+                info = os.lstat(path)
+                current_attributes = int(getattr(info, "st_file_attributes", 0) or 0)
+                if current_attributes & 0x400 or stat.S_ISLNK(info.st_mode):
+                    is_reparse = True
+                else:
+                    is_dir = stat.S_ISDIR(info.st_mode)
+                    if stat.S_ISREG(info.st_mode):
+                        size = int(info.st_size)
+                    try:
+                        modified = datetime.fromtimestamp(info.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                    except (OverflowError, OSError, ValueError):
+                        pass
+                    creation_stamp = getattr(info, "st_birthtime", None)
+                    if creation_stamp is None and os.name == "nt":
+                        creation_stamp = getattr(info, "st_ctime", None)
+                    if creation_stamp is not None:
+                        try:
+                            created = datetime.fromtimestamp(float(creation_stamp)).strftime("%Y-%m-%d %H:%M:%S")
+                        except (OverflowError, OSError, TypeError, ValueError):
+                            created = "未知"
+            except OSError:
+                # Keep the MFT snapshot row visible when access is denied or
+                # the file changed after indexing; a manual rebuild reconciles it.
+                pass
+
         return {
             "name": name,
             "kind": (
@@ -324,9 +358,9 @@ class NTFSIndex:
                 else "文件夹" if is_dir else "文件"
             ),
             "path": path,
-            "size": None,
-            "modified": _filetime_to_local(int(row["timestamp"])),
-            "created": "索引未提供",
+            "size": size,
+            "modified": modified,
+            "created": created,
             "attributes": self._attributes_text(int(row["attributes"]), is_reparse),
             "id": identifier,
             "id_type": "MFT FRN",
