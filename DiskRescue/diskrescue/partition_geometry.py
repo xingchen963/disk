@@ -136,3 +136,159 @@ def calculate_partition_segment_positions(
         right = int(width * end / total + 0.5)
         result.append((left, max(0, right - left)))
     return result
+
+def calculate_unallocated_segments(
+    partitions: list[dict[str, Any]],
+    disk_total_bytes: int,
+    reserved_extents: list[Any] | None = None,
+) -> list[tuple[int, int, int]]:
+    """Return gaps after subtracting partitions and reserved metadata extents.
+
+    Extents use half-open byte ranges [start, end). Reserved extents can be
+    dictionaries with start_bytes/size_bytes, FreeExtent-like objects, or
+    (start_bytes, size_bytes) pairs. Overlapping occupied/reserved ranges are
+    merged before gaps are calculated.
+    """
+    total = max(0, int(disk_total_bytes or 0))
+    if total <= 0:
+        return []
+
+    occupied: list[tuple[int, int]] = []
+
+    def add_extent(start_value: Any, size_value: Any) -> None:
+        try:
+            start = int(start_value)
+            size = int(size_value)
+        except (TypeError, ValueError):
+            return
+        if size <= 0:
+            return
+        start = max(0, min(start, total))
+        end = max(0, min(start + size, total))
+        if end > start:
+            occupied.append((start, end))
+
+    for partition in partitions or []:
+        if not isinstance(partition, dict):
+            continue
+        add_extent(partition.get("Offset"), partition.get("Size"))
+
+    for extent in reserved_extents or []:
+        if isinstance(extent, dict):
+            start = extent.get("start_bytes", extent.get("Offset"))
+            size = extent.get("size_bytes", extent.get("Size"))
+        elif isinstance(extent, (tuple, list)) and len(extent) >= 2:
+            start, size = extent[0], extent[1]
+        else:
+            start = getattr(extent, "start_bytes", None)
+            size = getattr(extent, "size_bytes", None)
+        add_extent(start, size)
+
+    occupied.sort()
+    merged: list[tuple[int, int]] = []
+    for start, end in occupied:
+        if not merged or start > merged[-1][1]:
+            merged.append((start, end))
+        else:
+            previous_start, previous_end = merged[-1]
+            merged[-1] = (previous_start, max(previous_end, end))
+
+    gaps: list[tuple[int, int, int]] = []
+    cursor = 0
+    for start, end in merged:
+        if start > cursor:
+            gaps.append((cursor, start, start - cursor))
+        cursor = max(cursor, end)
+    if cursor < total:
+        gaps.append((cursor, total, total - cursor))
+    return gaps
+
+
+def pixel_to_disk_offset(
+    x: int,
+    bar_left: int,
+    bar_width: int,
+    disk_total_bytes: int,
+) -> int | None:
+    """Map a horizontal pixel coordinate to a byte offset in the disk."""
+    width = max(0, int(bar_width or 0))
+    total = max(0, int(disk_total_bytes or 0))
+    if width <= 0 or total <= 0:
+        return None
+    relative = int(x) - int(bar_left)
+    if relative < 0 or relative >= width:
+        return None
+    return min(total - 1, (relative * total) // width)
+
+
+def identify_disk_extent(
+    partitions: list[dict[str, Any]],
+    free_extents: list[Any],
+    offset_bytes: int,
+    partition_indices: list[int] | None = None,
+) -> dict[str, Any]:
+    """Identify the unique partition or verified free extent containing a byte."""
+    try:
+        offset = int(offset_bytes)
+    except (TypeError, ValueError):
+        return {"kind": "unknown"}
+
+    partition_matches = []
+    source_indices = partition_indices or list(range(len(partitions or [])))
+    for display_index, partition in enumerate(partitions or []):
+        if not isinstance(partition, dict):
+            continue
+        try:
+            start = int(partition.get("Offset") or 0)
+            size = int(partition.get("Size") or 0)
+        except (TypeError, ValueError):
+            continue
+        if size > 0 and start <= offset < start + size:
+            source_index = (
+                int(source_indices[display_index])
+                if display_index < len(source_indices)
+                else display_index
+            )
+            partition_matches.append({
+                "kind": "partition",
+                "index": source_index,
+                "start_bytes": start,
+                "size_bytes": size,
+                "offset_bytes": offset,
+            })
+
+    if len(partition_matches) == 1:
+        return partition_matches[0]
+    if len(partition_matches) > 1:
+        return {"kind": "ambiguous", "offset_bytes": offset}
+
+    free_matches = []
+    for index, extent in enumerate(free_extents or []):
+        if isinstance(extent, dict):
+            start_value = extent.get("start_bytes", extent.get("Offset"))
+            size_value = extent.get("size_bytes", extent.get("Size"))
+        elif isinstance(extent, (tuple, list)) and len(extent) >= 2:
+            start_value, size_value = extent[0], extent[1]
+        else:
+            start_value = getattr(extent, "start_bytes", None)
+            size_value = getattr(extent, "size_bytes", None)
+        try:
+            start = int(start_value)
+            size = int(size_value)
+        except (TypeError, ValueError):
+            continue
+        if size > 0 and start <= offset < start + size:
+            free_matches.append({
+                "kind": "free_extent",
+                "index": index,
+                "start_bytes": start,
+                "size_bytes": size,
+                "offset_bytes": offset,
+            })
+
+    if len(free_matches) == 1:
+        return free_matches[0]
+    if len(free_matches) > 1:
+        return {"kind": "ambiguous", "offset_bytes": offset}
+    return {"kind": "unknown", "offset_bytes": offset}
+
