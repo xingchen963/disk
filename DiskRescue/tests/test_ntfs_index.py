@@ -1,9 +1,14 @@
+import ctypes
 import os
 import struct
 import tempfile
 import unittest
+from ctypes import wintypes
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
+import diskrescue.ntfs_index as ntfs_index_module
 from diskrescue.ntfs_index import (
     NTFSIndex,
     NTFSIndexNeedsRebuild,
@@ -42,6 +47,46 @@ def make_usn_v2_record(
     struct.pack_into("<HH", record, 56, len(encoded_name), name_offset)
     record[name_offset:] = encoded_name
     return bytes(record)
+
+
+
+class VolumeInformationDetectionTests(unittest.TestCase):
+    def test_ntfs_detection_and_cache_identity_use_filesystem_name_buffer(self):
+        class FakeGetVolumeInformation:
+            def __call__(
+                self, root, volume_name, volume_name_size, serial,
+                max_component, flags, filesystem_name, filesystem_name_size,
+            ):
+                # A non-NTFS label ensures the code reads the final
+                # lpFileSystemNameBuffer argument, not lpVolumeNameBuffer.
+                volume_name.value = "ARCHIVE_DISK"
+                if filesystem_name is not None:
+                    filesystem_name.value = "NTFS"
+                ctypes.cast(
+                    serial, ctypes.POINTER(wintypes.DWORD)
+                ).contents.value = 0xAB12CD34
+                return 1
+
+        fake_kernel32 = SimpleNamespace(
+            GetVolumeInformationW=FakeGetVolumeInformation()
+        )
+        with (
+            patch.object(ntfs_index_module.os, "name", "nt"),
+            patch.object(
+                ntfs_index_module.ctypes, "WinDLL",
+                return_value=fake_kernel32, create=True,
+            ),
+            patch.object(ntfs_index_module.os.path, "abspath", return_value="F:\\"),
+            patch.object(
+                ntfs_index_module.os.path, "splitdrive",
+                return_value=("F:", "\\\\"),
+            ),
+        ):
+            self.assertTrue(ntfs_index_module.is_ntfs_volume("F:\\\\"))
+            self.assertEqual(
+                ntfs_index_module.volume_identity("F:\\\\"),
+                "F_AB12CD34",
+            )
 
 
 class USNJournalContinuityTests(unittest.TestCase):
