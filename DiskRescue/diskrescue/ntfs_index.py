@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 FSCTL_ENUM_USN_DATA = 0x000900B3
+FSCTL_READ_USN_JOURNAL = 0x000900BB
+FSCTL_QUERY_USN_JOURNAL = 0x000900F4
 GENERIC_READ = 0x80000000
 FILE_SHARE_READ = 0x00000001
 FILE_SHARE_WRITE = 0x00000002
@@ -25,6 +27,16 @@ FILE_SHARE_DELETE = 0x00000004
 OPEN_EXISTING = 3
 ERROR_HANDLE_EOF = 38
 ERROR_NO_MORE_FILES = 18
+ERROR_JOURNAL_DELETE_IN_PROGRESS = 1178
+ERROR_JOURNAL_NOT_ACTIVE = 1179
+ERROR_JOURNAL_ENTRY_DELETED = 1181
+USN_REASON_FILE_CREATE = 0x00000100
+USN_REASON_FILE_DELETE = 0x00000200
+USN_REASON_RENAME_OLD_NAME = 0x00001000
+USN_REASON_RENAME_NEW_NAME = 0x00002000
+USN_REASON_BASIC_INFO_CHANGE = 0x00008000
+USN_REASON_HARD_LINK_CHANGE = 0x00010000
+USN_REASON_REPARSE_POINT_CHANGE = 0x00100000
 NTFS_ROOT_FILE_REFERENCE = "0000000000000005"
 NTFS_MFT_RECORD_NUMBER_MASK = (1 << 48) - 1
 DEFAULT_ENUM_BUFFER_SIZE = 1024 * 1024
@@ -95,6 +107,40 @@ def parse_usn_records(data: bytes | bytearray | memoryview) -> list[dict[str, An
         offset += record_length
 
     return records
+
+
+def parse_usn_journal_data(data: bytes | bytearray | memoryview) -> dict[str, int]:
+    """Parse the fixed USN_JOURNAL_DATA_V0 prefix returned by QueryUsnJournal."""
+    if len(data) < 56:
+        raise ValueError("USN Journal 数据结构被截断")
+    values = struct.unpack_from("<QqqqqQQ", data, 0)
+    names = (
+        "journal_id", "first_usn", "next_usn", "lowest_valid_usn",
+        "max_usn", "maximum_size", "allocation_delta",
+    )
+    return {name: int(value) for name, value in zip(names, values)}
+
+
+def check_journal_continuity(
+    saved_journal_id: int,
+    saved_last_usn: int,
+    current: dict[str, int],
+) -> dict[str, Any]:
+    """Decide whether the saved index can be incrementally replayed safely."""
+    if not saved_journal_id:
+        return {"ok": False, "needs_rebuild": True, "reason": "索引没有记录 USN Journal 身份。"}
+    if int(current["journal_id"]) != int(saved_journal_id):
+        return {"ok": False, "needs_rebuild": True, "reason": "USN Journal ID 已改变，日志可能已重建。"}
+    earliest = max(int(current["first_usn"]), int(current["lowest_valid_usn"]))
+    if int(saved_last_usn) < earliest:
+        return {"ok": False, "needs_rebuild": True, "reason": "索引起点早于当前 Journal 最早有效 USN，存在日志断档。"}
+    if int(saved_last_usn) > int(current["next_usn"]):
+        return {"ok": False, "needs_rebuild": True, "reason": "索引记录的 USN 超过当前 Journal 位置，日志状态不连续。"}
+    return {"ok": True, "needs_rebuild": False, "reason": ""}
+
+
+class NTFSIndexNeedsRebuild(RuntimeError):
+    """Raised when incremental updates cannot be proven complete."""
 
 
 def _filetime_to_local(timestamp: int) -> str:
