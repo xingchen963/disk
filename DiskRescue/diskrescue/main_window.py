@@ -2,16 +2,20 @@ import json
 from PySide6.QtCore import Qt, QRect, QThread, Signal, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen, QBrush, QFont
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
-    QPushButton, QProgressBar, QSplitter, QTableWidget, QTableWidgetItem,
-    QTabWidget, QTextEdit, QVBoxLayout, QWidget, QGridLayout,
+    QApplication, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QMainWindow, QMenu, QPushButton, QProgressBar, QSplitter, QTableWidget,
+    QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget, QGridLayout,
 )
 
 from .smartctl import Device, discover_devices, read_smart, summarize
 from .disk_layout import get_disk_layout
 from .partition.status import format_partition_validation
 from .hfsplus import inspect_hfsplus_partition, is_hfsplus_partition_candidate
-from .partition_geometry import calculate_partition_segment_positions
+from .partition_geometry import (
+    calculate_partition_segment_positions,
+    identify_disk_extent,
+    pixel_to_disk_offset,
+)
 
 
 def human_bytes(value):
@@ -114,7 +118,9 @@ class DeviceReadWorker(QThread):
 
 
 class PartitionMap(QWidget):
-    """Large disk map with partition letters/roles and used/free proportions."""
+    """Disk map with selectable partitions and verified unallocated extents."""
+    segment_selected = Signal(object)
+    new_partition_requested = Signal(object)
     USED_COLOR = "#F28C28"       # Orange: occupied space
     FREE_COLOR = "#F3E9D5"       # Warm ivory: free space inside a partition
     UNALLOCATED_COLOR = "#626B76"  # Gray: disk space outside all partitions
@@ -130,13 +136,121 @@ class PartitionMap(QWidget):
         super().__init__()
         self.parts = []
         self.total = 0
+        self.partition_indices = []
+        self.free_extents = []
+        self.geometry_verified = False
+        self.selected_segment = None
+        self.setMouseTracking(True)
         self.setFixedHeight(60)
         self.setSizePolicy(self.sizePolicy().horizontalPolicy(), self.sizePolicy().verticalPolicy())
 
-    def set_data(self, parts, total):
+    def set_data(
+        self,
+        parts,
+        total,
+        free_extents=None,
+        geometry_verified=False,
+        partition_indices=None,
+    ):
         self.parts = parts or []
         self.total = max(int(total or 0), 0)
+        self.partition_indices = (
+            list(partition_indices)
+            if partition_indices is not None
+            else list(range(len(self.parts)))
+        )
+        self.geometry_verified = bool(geometry_verified and free_extents is not None)
+        self.free_extents = []
+        if self.geometry_verified:
+            for extent in free_extents or []:
+                if isinstance(extent, dict):
+                    start = extent.get("start_bytes", extent.get("Offset"))
+                    size = extent.get("size_bytes", extent.get("Size"))
+                elif isinstance(extent, (tuple, list)) and len(extent) >= 3:
+                    start, _end, size = extent[0], extent[1], extent[2]
+                elif isinstance(extent, (tuple, list)) and len(extent) >= 2:
+                    start, size = extent[0], extent[1]
+                else:
+                    start = getattr(extent, "start_bytes", None)
+                    size = getattr(extent, "size_bytes", None)
+                try:
+                    start, size = int(start), int(size)
+                except (TypeError, ValueError):
+                    continue
+                if start >= 0 and size > 0 and start + size <= self.total:
+                    self.free_extents.append({"start_bytes": start, "size_bytes": size})
+        self.selected_segment = None
         self.update()
+
+    def set_selected_segment(self, segment):
+        self.selected_segment = dict(segment) if isinstance(segment, dict) else None
+        self.update()
+
+    def _bar_rect(self):
+        return self.rect().adjusted(1, 2, -1, -2)
+
+    def _segment_at_position(self, position):
+        bar = self._bar_rect()
+        if not bar.contains(position):
+            return None
+        offset = pixel_to_disk_offset(
+            position.x(), bar.left(), bar.width(), self.total
+        )
+        if offset is None:
+            return None
+        return identify_disk_extent(
+            self.parts,
+            self.free_extents if self.geometry_verified else [],
+            offset,
+            self.partition_indices,
+        )
+
+    def mousePressEvent(self, event):
+        if event.button() not in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+            super().mousePressEvent(event)
+            return
+        target = self._segment_at_position(event.position().toPoint())
+        if target is None:
+            super().mousePressEvent(event)
+            return
+        self.set_selected_segment(target)
+        if target.get("kind") in {"partition", "free_extent"}:
+            self.segment_selected.emit(dict(target))
+        if event.button() == Qt.MouseButton.RightButton:
+            self._show_segment_context_menu(target, event.globalPosition().toPoint())
+        event.accept()
+
+    def _show_segment_context_menu(self, target, global_position):
+        kind = target.get("kind")
+        if kind not in {"partition", "free_extent"}:
+            return
+        menu = QMenu(self)
+        if kind == "free_extent":
+            size = int(target.get("size_bytes") or 0)
+            if size >= int(0.001 * (1024 ** 3)):
+                create_action = menu.addAction("在此空间中新建分区方案")
+                create_action.triggered.connect(
+                    lambda checked=False, payload=dict(target):
+                        self.new_partition_requested.emit(payload)
+                )
+            else:
+                unavailable = menu.addAction("微小对齐间隙（不可新建分区）")
+                unavailable.setEnabled(False)
+            menu.addSeparator()
+            copy_action = menu.addAction("复制未分配空间参数")
+            copy_action.triggered.connect(
+                lambda checked=False, payload=dict(target):
+                    QApplication.clipboard().setText(
+                        f"起始偏移：{payload['start_bytes']} 字节；"
+                        f"容量：{payload['size_bytes']} 字节"
+                    )
+            )
+        else:
+            details_action = menu.addAction("查看分区属性")
+            details_action.triggered.connect(
+                lambda checked=False: self.segment_selected.emit(dict(target))
+            )
+        menu.exec(global_position)
 
     @classmethod
     def partition_role(cls, part):
@@ -335,14 +449,16 @@ class PartitionMap(QWidget):
                     )
                 painter.setPen(Qt.PenStyle.NoPen)
 
-        # Label only meaningful continuous free extents. Tiny alignment gaps
-        # remain geometrically represented but are not presented as usable space.
+        # Only parser/model-verified free extents are labelled as unallocated.
         label_font = QFont(painter.font())
         label_font.setPointSize(10)
         label_font.setBold(True)
         painter.setFont(label_font)
         painter.setPen(QColor("#F4F6F8"))
-        for start, end, size in self.unallocated_segments(self.parts, self.total):
+        for extent in self.free_extents:
+            start = extent["start_bytes"]
+            size = extent["size_bytes"]
+            end = start + size
             left = bar.left() + round(bar.width() * start / self.total)
             right = bar.left() + round(bar.width() * end / self.total)
             segment_width = max(0, right - left)
@@ -354,6 +470,20 @@ class PartitionMap(QWidget):
                 Qt.AlignmentFlag.AlignCenter,
                 f"未分配空间\n{human_bytes(size)}",
             )
+
+        selected = self.selected_segment
+        if selected and selected.get("kind") in {"partition", "free_extent"}:
+            selected_start = int(selected.get("start_bytes") or 0)
+            selected_size = int(selected.get("size_bytes") or 0)
+            selected_end = min(self.total, selected_start + selected_size)
+            if self.total > 0 and selected_size > 0:
+                selected_left = bar.left() + round(bar.width() * selected_start / self.total)
+                selected_right = bar.left() + round(bar.width() * selected_end / self.total)
+                painter.setPen(QPen(QColor("#53B7FF"), 2))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(
+                    QRect(selected_left, bar.top(), max(1, selected_right - selected_left), bar.height() - 1)
+                )
 
         painter.setPen(QPen(QColor("#a9b7c7"), 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
