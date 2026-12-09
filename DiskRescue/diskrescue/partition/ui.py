@@ -9,8 +9,11 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFormLayout,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QMessageBox,
     QPlainTextEdit,
@@ -544,41 +547,120 @@ class PartitionManagerPage(QWidget):
             return
 
         gib = 1024 ** 3
+        sector = model.disk.logical_sector_size
+        minimum_gib = max(0.001, sector / gib)
         try:
-            largest_free_extent = max(
-                (extent.size_bytes for extent in model.free_extents()),
-                default=0,
-            )
+            free_extents = model.free_extents()
         except (TypeError, ValueError) as exc:
-            self.operation_status.setText(f"无法计算可用空间：{exc}")
-            return
-        max_gib = int((largest_free_extent / gib) * 1000) / 1000
-        if max_gib < 0.001:
-            self.operation_status.setText("最大连续未分配空间不足 1 MiB，无法生成新建分区方案。")
-            return
-        default_gib = min(100.0, max_gib)
-        value, accepted = QInputDialog.getDouble(
-            self,
-            "新建分区方案",
-            "新分区容量（GiB）：",
-            default_gib,
-            0.001,
-            max_gib,
-            3,
-        )
-        if not accepted:
+            self.operation_status.setText(f"无法计算未分配空间：{exc}")
             return
 
-        size_bytes = int(value * gib)
-        sector = model.disk.logical_sector_size
+        targets = []
+        for number, extent in enumerate(free_extents, start=1):
+            max_gib = int((extent.size_bytes / gib) * 1000) / 1000
+            if max_gib < minimum_gib:
+                continue
+            start_lba = extent.start_bytes // sector
+            end_lba = extent.end_bytes_exclusive // sector
+            label = (
+                f"未分配空间 {number} · LBA {start_lba:,}–{end_lba:,}（结束位置不包含）"
+                f" · {human_bytes(extent.size_bytes)}"
+            )
+            targets.append((extent, max_gib, label))
+
+        if not targets:
+            self.operation_status.setText(
+                "没有足够大的连续未分配空间。请先检查磁盘布局；不能在现有分区内部直接新建分区。"
+            )
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("新建分区方案")
+        dialog.setModal(True)
+        dialog.setMinimumWidth(520)
+        dialog_layout = QVBoxLayout(dialog)
+        form = QFormLayout()
+
+        extent_combo = QComboBox()
+        for extent, max_gib, label in targets:
+            extent_combo.addItem(label, extent.start_bytes)
+        form.addRow("目标未分配空间：", extent_combo)
+
+        capacity_spin = QDoubleSpinBox()
+        capacity_spin.setDecimals(3)
+        capacity_spin.setSingleStep(1.0)
+        capacity_spin.setSuffix(" GiB")
+        capacity_spin.setMinimum(minimum_gib)
+        first_max = targets[0][1]
+        capacity_spin.setMaximum(first_max)
+        capacity_spin.setValue(min(100.0, first_max))
+        form.addRow("新分区容量：", capacity_spin)
+
+        target_info = QLabel()
+        target_info.setWordWrap(True)
+        target_info.setObjectName("subtleText")
+        form.addRow("目标范围：", target_info)
+        dialog_layout.addLayout(form)
+
+        guidance = QLabel(
+            "灰色区域是未分配空间，不是未知文件系统分区。请选择要使用的连续空间；"
+            "方案只会加入预览队列，不会写入磁盘。"
+        )
+        guidance.setWordWrap(True)
+        guidance.setObjectName("subtleText")
+        dialog_layout.addWidget(guidance)
+
+        def update_selected_extent(index):
+            if index < 0 or index >= len(targets):
+                return
+            extent, max_gib, _label = targets[index]
+            current = capacity_spin.value()
+            capacity_spin.setMaximum(max_gib)
+            if current > max_gib:
+                capacity_spin.setValue(max_gib)
+            start_lba = extent.start_bytes // sector
+            end_lba = extent.end_bytes_exclusive // sector
+            target_info.setText(
+                f"起始偏移：{extent.start_bytes:,} 字节（LBA {start_lba:,}）\n"
+                f"可用容量：{human_bytes(extent.size_bytes)}（{extent.size_bytes:,} 字节）\n"
+                f"结束 LBA：{end_lba:,}（不包含）"
+            )
+
+        extent_combo.currentIndexChanged.connect(update_selected_extent)
+        update_selected_extent(0)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("生成方案")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        dialog_layout.addWidget(buttons)
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        selected_index = extent_combo.currentIndex()
+        if selected_index < 0 or selected_index >= len(targets):
+            self.operation_status.setText("没有选择有效的未分配空间。")
+            return
+        selected_extent, _max_gib, _label = targets[selected_index]
+
+        size_bytes = int(capacity_spin.value() * gib)
         size_bytes -= size_bytes % sector
         if size_bytes < sector:
             self.operation_status.setText("分区容量小于一个逻辑扇区，无法生成方案。")
+            return
+        if size_bytes > selected_extent.size_bytes:
+            self.operation_status.setText("所选分区容量超过目标未分配空间，已阻止生成方案。")
             return
 
         result = plan_create(
             model,
             size_bytes,
+            start_bytes=selected_extent.start_bytes,
             role=PartitionRole.DATA,
             name="新建分区",
         )
@@ -598,8 +680,7 @@ class PartitionManagerPage(QWidget):
 
         self._refresh_operation_queue(select_row=len(self._operation_queue) - 1)
         self.operation_status.setText(
-            "新建分区方案已加入队列。当前仅预览，不会写入磁盘；"
-            "执行功能须等待安全事务与写入后端完成验收。"
+            "新建分区方案已加入队列。已固定到所选未分配空间；当前仅预览，不会写入磁盘。"
         )
 
     def _refresh_operation_queue(self, select_row=None):
