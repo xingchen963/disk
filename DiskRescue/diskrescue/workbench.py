@@ -902,10 +902,8 @@ class MainWindow(QMainWindow):
 
         search_row = QHBoxLayout()
         self.file_search_edit = QLineEdit()
-        self.file_search_edit.setPlaceholderText("输入文件名或文件夹名，按 Enter 或点击“搜索”开始")
+        self.file_search_edit.setPlaceholderText("输入文件名或文件夹名，按 Enter 键搜索")
         self.file_search_edit.returnPressed.connect(self._search_windows_volume)
-        self.file_search_button = QPushButton("搜索")
-        self.file_search_button.clicked.connect(self._search_windows_volume)
         self.file_index_button = QPushButton("建立 / 重建 NTFS 索引")
         self.file_index_button.setToolTip(
             "建立或重建只读 MFT 快照索引，索引保存在 Windows 系统盘。"
@@ -916,7 +914,6 @@ class MainWindow(QMainWindow):
         self.file_search_clear_button = QPushButton("清除搜索")
         self.file_search_clear_button.clicked.connect(self._clear_file_search)
         search_row.addWidget(self.file_search_edit, 1)
-        search_row.addWidget(self.file_search_button)
         search_row.addWidget(self.file_index_button)
         search_row.addWidget(self.file_search_clear_button)
         layout.addLayout(search_row)
@@ -1025,7 +1022,6 @@ class MainWindow(QMainWindow):
         self.file_open_button.setEnabled(False)
         self.file_preview_button.setEnabled(False)
         self.file_search_edit.setEnabled(False)
-        self.file_search_button.setEnabled(False)
         self.file_search_clear_button.setEnabled(False)
         self.detail_tabs.addTab(page, "浏览文件")
 
@@ -1874,7 +1870,6 @@ class MainWindow(QMainWindow):
         self.file_preview_button.setEnabled(False)
         self.file_search_edit.clear()
         self.file_search_edit.setEnabled(False)
-        self.file_search_button.setEnabled(False)
         self.file_index_button.setEnabled(False)
         self.file_search_clear_button.setEnabled(False)
         self.file_search_progress.setVisible(False)
@@ -1893,7 +1888,6 @@ class MainWindow(QMainWindow):
             self.file_refresh_button.setEnabled(True)
             self.file_go_button.setEnabled(True)
             self.file_search_edit.setEnabled(True)
-            self.file_search_button.setEnabled(True)
             self.file_search_clear_button.setEnabled(True)
             try:
                 if is_ntfs_volume(root):
@@ -1926,8 +1920,7 @@ class MainWindow(QMainWindow):
             self.file_path_edit.setEnabled(True)
             self.file_go_button.setEnabled(True)
             self.file_search_edit.setEnabled(False)
-            self.file_search_button.setEnabled(False)
-            self.file_index_button.setEnabled(False)
+                self.file_index_button.setEnabled(False)
             self.file_search_clear_button.setEnabled(False)
             self._navigate_hfs_directory("/", add_history=False)
             return
@@ -1972,7 +1965,6 @@ class MainWindow(QMainWindow):
         self.file_search_cancel_button.setVisible(False)
         self.file_search_cancel_button.setEnabled(False)
         self.file_search_edit.setEnabled(True)
-        self.file_search_button.setEnabled(True)
         if self.file_search_edit.text():
             self.file_search_edit.clear()
         if add_history and self._browser_path and target != self._browser_path:
@@ -2037,7 +2029,6 @@ class MainWindow(QMainWindow):
                 f"正在搜索：{query}。NTFS 首次使用会先完整枚举 MFT；之后从本地索引查询。"
             )
         self.file_search_edit.setEnabled(False)
-        self.file_search_button.setEnabled(False)
         self.file_index_button.setEnabled(False)
         self.file_search_cancel_button.setEnabled(True)
         self.file_search_cancel_button.setVisible(True)
@@ -2084,13 +2075,11 @@ class MainWindow(QMainWindow):
         if token != self._browser_generation or self._browser_kind != "windows":
             return
         self.file_search_edit.setEnabled(True)
-        self.file_search_button.setEnabled(True)
         self.file_search_cancel_button.setEnabled(False)
         self.file_search_cancel_button.setVisible(False)
         self.file_search_progress.setRange(0, 1)
         self.file_search_progress.setValue(1)
         self.file_search_progress.setTextVisible(True)
-        self.file_search_button.setEnabled(True)
         self.file_index_button.setEnabled(is_ntfs_volume(self._browser_root))
         if result.get("error"):
             self.file_summary.setText(result["error"])
@@ -2118,7 +2107,7 @@ class MainWindow(QMainWindow):
         if result.get("cancelled"):
             empty_message = "搜索已取消，没有返回结果。"
         else:
-            empty_message = "没有找到匹配的文件或文件夹。请检查关键词，或尝试缩短关键词后重新搜索。"
+            empty_message = "没有找到匹配的文件或文件夹。"
         self._render_file_entries(entries, empty_message=empty_message)
         scanned = int(result.get("scanned", 0))
         if result.get("indexed"):
@@ -2139,7 +2128,7 @@ class MainWindow(QMainWindow):
         if result.get("cancelled"):
             message += " · 已取消"
         elif not entries:
-            message += " · 未找到匹配文件或文件夹，请检查或缩短关键词后重试"
+            message += " · 没有找到匹配的文件或文件夹"
         if result.get("warnings"):
             message += " · " + "；".join(str(item) for item in result["warnings"][:2])
         self.file_summary.setText(message)
@@ -2430,7 +2419,7 @@ class MainWindow(QMainWindow):
         if details:
             QMessageBox.warning(self, "粘贴结果", "\n\n".join(details))
         if self._browser_search_active:
-            self._search_windows_volume()
+            self.statusBar().showMessage("文件列表已更新；按 Enter 键重新搜索以更新结果。", 8000)
         else:
             self._navigate_windows_directory(self._browser_path, add_history=False)
 
@@ -2474,7 +2463,7 @@ class MainWindow(QMainWindow):
         if errors:
             QMessageBox.warning(self, "删除结果", "\n".join(errors[:20]))
         if self._browser_search_active:
-            self._search_windows_volume()
+            self.statusBar().showMessage("文件列表已变化；按 Enter 键重新搜索以更新结果。", 8000)
         else:
             self._navigate_windows_directory(self._browser_path, add_history=False)
 
@@ -2614,7 +2603,7 @@ class MainWindow(QMainWindow):
     def _browser_refresh(self):
         if self._browser_kind == "windows":
             if self._browser_search_active:
-                self._search_windows_volume()
+                self.statusBar().showMessage("请在搜索框按 Enter 键，重新执行当前关键词搜索。", 8000)
                 return
             self._directory_cache.pop(os.path.normcase(os.path.abspath(self._browser_path)), None)
             self._navigate_windows_directory(self._browser_path, add_history=False)
