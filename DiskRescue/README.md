@@ -88,6 +88,9 @@ This is a source-code prototype, not a tested production recovery tool. Hardware
 
 - GPT create-plan preview requires a verified layout and explicitly selects one continuous unallocated extent. The dialog shows the extent's start/end LBA and capacity; the requested partition size is bounded by that selected extent.
 - Unallocated space is not an unknown filesystem partition and is not an existing partition. The gray disk-map area represents space not currently assigned to a partition.
+- In the disk map, left-click selects the corresponding partition or verified unallocated extent and synchronizes the partition table/property panel. Right-click a verified free extent to open a create-plan preview pinned to that exact extent.
+- Unverified gaps and reserved metadata ranges are not treated as selectable unallocated space. Tiny alignment gaps remain visible in the table but cannot open a create plan.
+- The detection-workbench map and the dedicated Partition Manager map share the same hit-testing and selection behavior; creating a plan only adds it to the review queue and never writes to disk.
 - Adding a plan to the queue does not change the partition table or write to the disk. GPT serialization and safe write transactions are not implemented.
 
 ## Partition Manager (new independent module)
