@@ -122,7 +122,9 @@ class NTFSIndexQueryTests(unittest.TestCase):
 
     def test_lists_indexed_directory_children_and_resolves_nested_paths(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as cache:
-            db_path = str(Path(cache) / "index.sqlite3")
+            db_dir = Path(cache) / "index cache with spaces"
+            db_dir.mkdir()
+            db_path = str(db_dir / "index.sqlite3")
             self._make_index(root, db_path)
             with NTFSIndex(db_path, root) as index:
                 top = index.list_directory(root)
@@ -134,7 +136,9 @@ class NTFSIndexQueryTests(unittest.TestCase):
 
     def test_search_returns_full_path_from_parent_reference_chain(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as cache:
-            db_path = str(Path(cache) / "index.sqlite3")
+            db_dir = Path(cache) / "index cache with spaces"
+            db_dir.mkdir()
+            db_path = str(db_dir / "index.sqlite3")
             self._make_index(root, db_path)
             with NTFSIndex(db_path, root) as index:
                 result = index.search("projectnotes")
@@ -148,7 +152,9 @@ class NTFSIndexQueryTests(unittest.TestCase):
 
     def test_directory_resolution_blocks_paths_outside_selected_root(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as cache:
-            db_path = str(Path(cache) / "index.sqlite3")
+            db_dir = Path(cache) / "index cache with spaces"
+            db_dir.mkdir()
+            db_path = str(db_dir / "index.sqlite3")
             self._make_index(root, db_path)
             outside = str(Path(root).parent / "outside")
             with NTFSIndex(db_path, root) as index:
