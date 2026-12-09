@@ -1,6 +1,6 @@
 import unittest
 
-from diskrescue.partition_geometry import calculate_partition_segment_widths
+from diskrescue.partition_geometry import (\n    calculate_partition_segment_positions,\n    calculate_partition_segment_widths,\n)
 
 
 class PartitionSegmentWidthTests(unittest.TestCase):
@@ -49,6 +49,30 @@ class PartitionSegmentWidthTests(unittest.TestCase):
         widths = calculate_partition_segment_widths(parts, 55, 3, min_visible_pixels=30)
         self.assertEqual(sum(widths), 3)
         self.assertEqual(sorted(widths, reverse=True), [1, 1, 1, 0, 0, 0, 0, 0, 0, 0])
+
+    def test_partition_positions_preserve_real_unallocated_gaps(self):
+        parts = [
+            {"Offset": 100, "Size": 200},
+            {"Offset": 600, "Size": 200},
+        ]
+        positions = calculate_partition_segment_positions(parts, 1000, 1000)
+        self.assertEqual(positions, [(100, 200), (600, 200)])
+
+    def test_partition_positions_clip_extents_to_disk_bounds(self):
+        parts = [
+            {"Offset": -100, "Size": 200},
+            {"Offset": 900, "Size": 300},
+        ]
+        positions = calculate_partition_segment_positions(parts, 1000, 100)
+        self.assertEqual(positions, [(0, 10), (90, 10)])
+
+    def test_subpixel_partition_remains_zero_width_without_shifting_later_extents(self):
+        parts = [
+            {"Offset": 0, "Size": 1},
+            {"Offset": 500, "Size": 100},
+        ]
+        positions = calculate_partition_segment_positions(parts, 1000, 100)
+        self.assertEqual(positions, [(0, 0), (50, 10)])
 
     def test_empty_or_invalid_input_is_safe(self):
         self.assertEqual(calculate_partition_segment_widths([], 1000, 100), [])
