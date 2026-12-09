@@ -58,13 +58,9 @@ def build_planning_layout(device, raw_layout: dict) -> PartitionLayout:
         raise ValueError("磁盘容量不是逻辑扇区大小的整数倍，操作预览已禁用。")
 
     disk_number = getattr(device, "windows_disk_number", None)
-    device_path = (
-        f"\\\\.\\PhysicalDrive{int(disk_number)}"
-        if disk_number is not None
-        else str(getattr(device, "name", "") or "").strip()
-    )
-    if not device_path:
-        raise ValueError("缺少可验证的物理磁盘身份。")
+    if disk_number is None or int(disk_number) < 0:
+        raise ValueError("缺少有效的 Windows 物理磁盘编号；分区操作预览已禁用。")
+    device_path = f"\\\\.\\PhysicalDrive{int(disk_number)}"
 
     table_name = str(
         raw_layout.get("partition_table_style")
@@ -105,14 +101,24 @@ def build_planning_layout(device, raw_layout: dict) -> PartitionLayout:
 
     usable_start = raw_layout.get("usable_start_bytes")
     if usable_start is None:
-        usable_start = metadata.get("usable_start_bytes", 0)
+        usable_start = metadata.get("usable_start_bytes")
     usable_end = raw_layout.get("usable_end_bytes")
     if usable_end is None:
-        usable_end = metadata.get("usable_end_bytes", disk_size)
+        usable_end = metadata.get("usable_end_bytes")
+
+    geometry_warnings = []
+    if usable_start is None or usable_end is None:
+        geometry_warnings.append("分区表解析器未提供明确的可用起止边界；不能将整块磁盘猜作可用范围。")
+        usable_start = 0 if usable_start is None else usable_start
+        usable_end = disk_size if usable_end is None else usable_end
 
     metadata_rows = raw_layout.get("metadata_extents")
     if metadata_rows is None:
-        metadata_rows = metadata.get("metadata_extents", [])
+        metadata_rows = metadata.get("metadata_extents")
+    if metadata_rows is None:
+        metadata_rows = []
+    if table_type is PartitionTableType.GPT and not metadata_rows:
+        geometry_warnings.append("GPT 解析器未提供元数据保留范围；不能安全计算未分配空间。")
     metadata_extents = []
     for extent in metadata_rows or []:
         if not isinstance(extent, dict):
@@ -195,12 +201,18 @@ def build_planning_layout(device, raw_layout: dict) -> PartitionLayout:
         disk=disk,
         table_type=table_type,
         partitions=partitions,
-        warnings=list(raw_layout.get("partition_warnings") or metadata.get("warnings") or []),
+        warnings=(
+            list(raw_layout.get("partition_warnings") or metadata.get("warnings") or [])
+            + geometry_warnings
+        ),
         source=str(raw_layout.get("partition_table_source") or "windows/raw"),
         usable_start_bytes=int(usable_start),
         usable_end_bytes=int(usable_end),
         metadata_extents=metadata_extents,
-        geometry_verified=raw_layout.get("geometry_verified") is True or metadata.get("geometry_verified") is True,
+        geometry_verified=(
+            (raw_layout.get("geometry_verified") is True or metadata.get("geometry_verified") is True)
+            and not geometry_warnings
+        ),
         max_partition_entries=(
             int(metadata.get("entry_count"))
             if metadata.get("entry_count") is not None
@@ -540,7 +552,7 @@ class PartitionManagerPage(QWidget):
         except (TypeError, ValueError) as exc:
             self.operation_status.setText(f"无法计算可用空间：{exc}")
             return
-        max_gib = largest_free_extent / gib
+        max_gib = int((largest_free_extent / gib) * 1000) / 1000
         if max_gib < 0.001:
             self.operation_status.setText("最大连续未分配空间不足 1 MiB，无法生成新建分区方案。")
             return
