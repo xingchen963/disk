@@ -136,6 +136,57 @@ class USNJournalApplyTests(unittest.TestCase):
             )
             connection.close()
 
+    def test_incremental_updates_keep_fts_rows_in_sync(self):
+        with tempfile.TemporaryDirectory() as directory:
+            connection = _connect_database(str(Path(directory) / "journal-fts.sqlite3"))
+            try:
+                connection.execute(
+                    "CREATE VIRTUAL TABLE names_fts USING fts5(name, tokenize='trigram')"
+                )
+            except Exception as exc:
+                connection.close()
+                self.skipTest(f"SQLite FTS5 trigram tokenizer unavailable: {exc}")
+
+            root = "0005000000000005"
+            created = self._make_record(
+                "0001000000000100", root, "AlphaDocument.txt", USN_REASON_FILE_CREATE
+            )
+            apply_usn_records(connection, [created], fts_enabled=True)
+            row = connection.execute(
+                "SELECT row_id FROM entries WHERE name=?", ("AlphaDocument.txt",)
+            ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM names_fts WHERE names_fts MATCH ?",
+                    ('"AlphaDocument"',),
+                ).fetchone()[0],
+                1,
+            )
+
+            old_name = self._make_record(
+                "0001000000000100", root, "AlphaDocument.txt", USN_REASON_RENAME_OLD_NAME
+            )
+            new_name = self._make_record(
+                "0001000000000100", root, "BetaDocument.txt", USN_REASON_RENAME_NEW_NAME
+            )
+            apply_usn_records(connection, [old_name, new_name], fts_enabled=True)
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM names_fts WHERE names_fts MATCH ?",
+                    ('"AlphaDocument"',),
+                ).fetchone()[0],
+                0,
+            )
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM names_fts WHERE names_fts MATCH ?",
+                    ('"BetaDocument"',),
+                ).fetchone()[0],
+                1,
+            )
+            connection.close()
+
     def test_hard_link_change_requires_full_rebuild(self):
         with tempfile.TemporaryDirectory() as directory:
             connection = _connect_database(str(Path(directory) / "journal.sqlite3"))
@@ -262,6 +313,28 @@ class NTFSIndexQueryTests(unittest.TestCase):
                     os.path.join(root, "Users", "Documents", "ProjectNotes.txt"),
                 )
                 self.assertEqual(result["entries"][0]["id_type"], "MFT FRN")
+
+    def test_search_skips_entries_with_orphaned_parent_references(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as cache:
+            db_path = str(Path(cache) / "orphan.sqlite3")
+            self._make_index(root, db_path)
+            connection = _connect_database(db_path)
+            orphan = (
+                "0001000000000500", "0001000000000999", "lost-child.txt",
+                "lost-child.txt", 0x20, 5, 132537600000000000, 0, 0,
+            )
+            connection.execute(
+                "INSERT INTO entries("
+                "frn,parent_frn,name,name_fold,attributes,usn,timestamp,is_dir,is_reparse"
+                ") VALUES(?,?,?,?,?,?,?,?,?)",
+                orphan,
+            )
+            connection.commit()
+            connection.close()
+            with NTFSIndex(db_path, root) as index:
+                result = index.search("lost-child")
+                self.assertEqual(result["error"], "")
+                self.assertEqual(result["entries"], [])
 
     def test_directory_resolution_blocks_paths_outside_selected_root(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as cache:
