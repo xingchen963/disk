@@ -404,6 +404,9 @@ class MainWindowConstructionTests(unittest.TestCase):
             self.assertTrue(hasattr(window, "file_search_progress"))
             self.assertTrue(hasattr(window, "file_search_cancel_button"))
             self.assertTrue(hasattr(window, "file_search_button"))
+            self.assertTrue(hasattr(window, "file_index_button"))
+            self.assertEqual(window.file_index_button.text(), "建立 / 重建 NTFS 索引")
+            self.assertFalse(window.file_index_button.isEnabled())
             self.assertEqual(
                 window.device_list.contextMenuPolicy(),
                 Qt.ContextMenuPolicy.CustomContextMenu,
