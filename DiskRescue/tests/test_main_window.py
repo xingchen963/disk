@@ -416,6 +416,25 @@ class MainWindowConstructionTests(unittest.TestCase):
         finally:
             window.close()
 
+    def test_indexed_ntfs_search_uses_debounce_after_snapshot_exists(self):
+        window = MainWindow()
+        try:
+            window._browser_kind = "windows"
+            window._browser_root = "C:\\"
+            window._browser_ntfs_db_path = "C:\\Index Cache\\C_TEST.sqlite3"
+            with patch("diskrescue.workbench.os.path.isfile", return_value=True):
+                window._schedule_indexed_ntfs_search("project")
+            self.assertTrue(window.file_search_debounce_timer.isActive())
+            self.assertEqual(window.file_search_debounce_timer.interval(), 220)
+
+            window.file_search_debounce_timer.stop()
+            window._browser_ntfs_db_path = ""
+            window._schedule_indexed_ntfs_search("project")
+            self.assertFalse(window.file_search_debounce_timer.isActive())
+        finally:
+            window.file_search_debounce_timer.stop()
+            window.close()
+
     def test_hfs_catalog_browser_navigates_into_subfolders(self):
         window = MainWindow()
         report = {
