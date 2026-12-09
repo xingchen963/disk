@@ -52,8 +52,8 @@ def build_planning_layout(device, raw_layout: dict) -> PartitionLayout:
         raise ValueError("Windows 未提供有效磁盘容量，不能建立操作预览模型。")
     if logical_sector <= 0:
         raise ValueError("逻辑扇区大小无效，不能建立操作预览模型。")
-    if physical_sector < logical_sector or physical_sector % logical_sector:
-        physical_sector = logical_sector
+    if physical_sector <= 0 or physical_sector < logical_sector or physical_sector % logical_sector:
+        raise ValueError("物理扇区大小与逻辑扇区大小不匹配，不能生成分区操作方案。")
     if disk_size % logical_sector:
         raise ValueError("磁盘容量不是逻辑扇区大小的整数倍，操作预览已禁用。")
 
