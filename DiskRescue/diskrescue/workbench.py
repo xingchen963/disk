@@ -754,6 +754,8 @@ class MainWindow(QMainWindow):
 
         self.partition_map = PartitionMap()
         self.partition_map.setFixedHeight(60)
+        self.partition_map.segment_selected.connect(self._on_disk_map_segment_selected)
+        self.partition_map.new_partition_requested.connect(self._on_disk_map_create_partition)
         right_layout.addWidget(self.partition_map)
 
         self.detail_tabs = QTabWidget()
@@ -1679,7 +1681,16 @@ class MainWindow(QMainWindow):
         total = int(layout.get("disk_size") or getattr(device, "capacity_bytes", 0) or 0)
         if total <= 0:
             total = sum(max(int(part.get("Size") or 0), 0) for part in parts)
-        self.partition_map.set_data(parts, total)
+        planning_model = getattr(self.partition_manager_page, "_planning_layout", None)
+        verified = bool(planning_model is not None and planning_model.geometry_verified)
+        free_extents = planning_model.free_extents() if verified else []
+        self.partition_map.set_data(
+            parts,
+            total,
+            free_extents=free_extents,
+            geometry_verified=verified,
+            partition_indices=list(range(len(parts))),
+        )
 
     def _populate_partition_tree(self, layout):
         if self.current_device_index is None:
@@ -1757,16 +1768,124 @@ class MainWindow(QMainWindow):
             ]
             for col, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
-                item.setData(USER_ROLE, row)
+                item.setData(USER_ROLE, {"kind": "partition", "index": row})
                 self.partition_table.setItem(row, col, item)
             self.partition_table.setRowHeight(row, 27)
+
+        planning_model = getattr(self.partition_manager_page, "_planning_layout", None)
+        if planning_model is not None and planning_model.geometry_verified:
+            try:
+                free_extents = planning_model.free_extents()
+            except (TypeError, ValueError):
+                free_extents = []
+            sector = max(int(layout.get("logical_sector_size") or 512), 1)
+            for index, extent in enumerate(free_extents, start=1):
+                table_row = self.partition_table.rowCount()
+                self.partition_table.insertRow(table_row)
+                creatable = extent.size_bytes >= int(0.001 * (1024 ** 3))
+                values = [
+                    f"未分配空间 {index}" if creatable else f"微小对齐间隙 {index}",
+                    "未分配" if creatable else "对齐间隙",
+                    f"{extent.start_bytes // sector:,}",
+                    human_bytes(extent.size_bytes),
+                    "—",
+                    "—",
+                    "可用于新建分区" if creatable else "空间过小，仅供几何参考",
+                ]
+                row_data = {
+                    "kind": "free_extent",
+                    "index": index - 1,
+                    "start_bytes": extent.start_bytes,
+                    "size_bytes": extent.size_bytes,
+                }
+                for col, value in enumerate(values):
+                    item = QTableWidgetItem(str(value))
+                    item.setData(USER_ROLE, row_data)
+                    self.partition_table.setItem(table_row, col, item)
+                self.partition_table.setRowHeight(table_row, 27)
 
         self.partition_table.clearSelection()
 
     def _partition_table_row_changed(self, row, column, previous_row, previous_column):
         if row < 0 or self.current_layout is None:
             return
-        self._select_partition(row)
+        item = self.partition_table.item(row, 0)
+        row_data = item.data(USER_ROLE) if item else None
+        if isinstance(row_data, dict) and row_data.get("kind") == "free_extent":
+            self._show_free_extent_properties(row_data)
+            return
+        part_index = (
+            int(row_data.get("index", row))
+            if isinstance(row_data, dict) and row_data.get("kind") == "partition"
+            else int(row)
+        )
+        self._select_partition(part_index)
+
+    def _on_disk_map_segment_selected(self, target):
+        if not isinstance(target, dict):
+            return
+        kind = target.get("kind")
+        for row in range(self.partition_table.rowCount()):
+            item = self.partition_table.item(row, 0)
+            row_data = item.data(USER_ROLE) if item else None
+            if not isinstance(row_data, dict):
+                continue
+            if kind == "partition" and row_data.get("kind") == "partition":
+                if int(row_data.get("index", -1)) == int(target.get("index", -2)):
+                    self.partition_table.setCurrentCell(row, 0)
+                    self.partition_table.selectRow(row)
+                    return
+            if kind == "free_extent" and row_data.get("kind") == "free_extent":
+                if (
+                    int(row_data.get("start_bytes", -1)) == int(target.get("start_bytes", -2))
+                    and int(row_data.get("size_bytes", -1)) == int(target.get("size_bytes", -2))
+                ):
+                    self.partition_table.setCurrentCell(row, 0)
+                    self.partition_table.selectRow(row)
+                    return
+
+    def _show_free_extent_properties(self, target):
+        start = int(target.get("start_bytes") or 0)
+        size = int(target.get("size_bytes") or 0)
+        if size <= 0:
+            return
+        sector = max(int((self.current_layout or {}).get("logical_sector_size") or 512), 1)
+        end = start + size
+        creatable = size >= int(0.001 * (1024 ** 3))
+        self.current_partition_index = None
+        self.partition_map.set_selected_segment({
+            "kind": "free_extent",
+            "index": int(target.get("index", -1)),
+            "start_bytes": start,
+            "size_bytes": size,
+        })
+        rows = [
+            ("空间类型", "未分配空间" if creatable else "微小对齐间隙"),
+            ("所属磁盘", f"磁盘 {(self.current_layout or {}).get('disk_number', '?')}"),
+            ("起始偏移", f"{start:,} 字节"),
+            ("结束偏移（不包含）", f"{end:,} 字节"),
+            ("起始 LBA", f"{start // sector:,}"),
+            ("结束 LBA（不包含）", f"{end // sector:,}"),
+            ("容量", f"{human_bytes(size)}（{size:,} 字节）"),
+            ("状态", "经验证未分配空间" if creatable else "微小对齐间隙，不提供新建操作"),
+        ]
+        self._set_property_rows(rows)
+        self.property_title.setText("未分配空间参数" if creatable else "微小对齐间隙参数")
+        self.property_hint.setText(human_bytes(size))
+        self.statusBar().showMessage(
+            f"{'未分配空间' if creatable else '微小对齐间隙'} · 起始 LBA {start // sector:,} · {human_bytes(size)}"
+        )
+
+    def _on_disk_map_create_partition(self, target):
+        if not isinstance(target, dict) or target.get("kind") != "free_extent":
+            return
+        if int(target.get("size_bytes") or 0) < int(0.001 * (1024 ** 3)):
+            self.statusBar().showMessage("微小对齐间隙不能用于新建分区。")
+            return
+        self.show_partition_manager()
+        self.partition_manager_page._plan_create_partition(
+            selected_start_bytes=int(target["start_bytes"])
+        )
 
     def _select_partition(self, part_index: int, sync_tree: bool = True):
         parts = (self.current_layout or {}).get("partitions", [])
@@ -1774,6 +1893,12 @@ class MainWindow(QMainWindow):
             return
         self.current_partition_index = part_index
         part = parts[part_index]
+        self.partition_map.set_selected_segment({
+            "kind": "partition",
+            "index": part_index,
+            "start_bytes": int(part.get("Offset") or 0),
+            "size_bytes": int(part.get("Size") or 0),
+        })
         device = self.devices[self.current_device_index] if self.current_device_index is not None else None
         layout = self.current_layout or {}
 
