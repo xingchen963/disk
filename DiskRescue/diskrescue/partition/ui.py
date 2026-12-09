@@ -1015,15 +1015,16 @@ class PartitionManagerPage(QWidget):
             table.insertRow(row)
             start_lba = extent.start_bytes // sector
             end_lba = extent.end_bytes_exclusive // sector
+            is_creatable = extent.size_bytes >= int(0.001 * (1024 ** 3))
             values = [
                 "—",
                 "—",
-                f"未分配空间 {index}",
+                f"未分配空间 {index}" if is_creatable else f"微小对齐间隙 {index}",
                 model.table_type.value.upper(),
-                "未分配",
+                "未分配" if is_creatable else "对齐间隙",
                 f"{start_lba:,}",
                 human_bytes(extent.size_bytes),
-                "可用于新建分区",
+                "可用于新建分区" if is_creatable else "空间过小，仅供几何参考",
             ]
             for column, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
@@ -1049,9 +1050,10 @@ class PartitionManagerPage(QWidget):
         sector = model.disk.logical_sector_size
         start_lba = extent.start_bytes // sector
         end_lba = extent.end_bytes_exclusive // sector
+        is_creatable = extent.size_bytes >= int(0.001 * (1024 ** 3))
         rows = [
-            ("空间类型", "未分配空间"),
-            ("编号", f"未分配空间 {index + 1}"),
+            ("空间类型", "未分配空间" if is_creatable else "微小对齐间隙"),
+            ("编号", f"未分配空间 {index + 1}" if is_creatable else f"微小对齐间隙 {index + 1}"),
             ("分区表", model.table_type.value.upper()),
             ("起始偏移", f"{extent.start_bytes:,} 字节"),
             ("结束偏移（不包含）", f"{extent.end_bytes_exclusive:,} 字节"),
@@ -1059,7 +1061,7 @@ class PartitionManagerPage(QWidget):
             ("结束 LBA（不包含）", f"{end_lba:,}"),
             ("可用容量", f"{human_bytes(extent.size_bytes)} ({extent.size_bytes:,} 字节)"),
             ("状态", "未被分区或分区表元数据占用"),
-            ("可执行操作", "可作为新建分区方案的目标空间"),
+            ("可执行操作", "可作为新建分区方案的目标空间" if is_creatable else "空间小于最小规划容量，不提供新建分区操作"),
         ]
         self.details.setRowCount(len(rows))
         for row, (key, value) in enumerate(rows):
