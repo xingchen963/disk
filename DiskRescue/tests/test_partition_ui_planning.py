@@ -101,6 +101,35 @@ class PartitionUIPlanningAdapterTests(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertTrue(any("dedicated allocator" in error for error in result.errors))
 
+    def test_missing_usable_bounds_keep_geometry_unverified(self):
+        raw = make_raw_layout()
+        raw.pop("usable_start_bytes")
+        raw.pop("usable_end_bytes")
+
+        model = build_planning_layout(make_device(), raw)
+
+        self.assertFalse(model.geometry_verified)
+        result = plan_create(model, 2 * MIB)
+        self.assertFalse(result.valid)
+        self.assertTrue(any("not been verified" in error for error in result.errors))
+
+    def test_gpt_without_metadata_reservation_extents_cannot_be_planned(self):
+        raw = make_raw_layout()
+        raw["metadata_extents"] = []
+
+        model = build_planning_layout(make_device(), raw)
+
+        self.assertFalse(model.geometry_verified)
+        result = plan_create(model, 2 * MIB)
+        self.assertFalse(result.valid)
+
+    def test_missing_windows_physical_disk_number_rejects_planning_model(self):
+        device = make_device()
+        device.windows_disk_number = None
+
+        with self.assertRaisesRegex(ValueError, "Windows 物理磁盘编号"):
+            build_planning_layout(device, make_raw_layout())
+
     def test_malformed_metadata_extent_blocks_model_creation(self):
         raw = make_raw_layout()
         raw["metadata_extents"] = [{"start_bytes": -512, "size_bytes": MIB}]
