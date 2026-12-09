@@ -12,14 +12,12 @@ import os
 import sqlite3
 import struct
 import stat
-import tempfile
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable
 
 FSCTL_ENUM_USN_DATA = 0x000900B3
-FILE_DEVICE_FILE_SYSTEM = 0x00000009
 GENERIC_READ = 0x80000000
 FILE_SHARE_READ = 0x00000001
 FILE_SHARE_WRITE = 0x00000002
@@ -406,8 +404,8 @@ class NTFSIndex:
         if self.fts_enabled and len(needle) >= 3:
             phrase = '"' + needle.replace('"', '""') + '"'
             rows = self._connection.execute(
-                "SELECT e.* FROM names_fts f "
-                "JOIN entries e ON e.row_id=f.rowid "
+                "SELECT e.* FROM names_fts "
+                "JOIN entries e ON e.row_id=names_fts.rowid "
                 "WHERE names_fts MATCH ? LIMIT ?",
                 (phrase, max_results + 1),
             ).fetchall()
@@ -478,6 +476,9 @@ def _open_volume_read_only(root_path: str):
         wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
     ]
     create_file.restype = wintypes.HANDLE
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
     handle = create_file(
         device_path, GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
