@@ -1,6 +1,12 @@
 import unittest
 
-from diskrescue.partition_geometry import (\n    calculate_partition_segment_positions,\n    calculate_partition_segment_widths,\n)
+from diskrescue.partition_geometry import (
+    calculate_partition_segment_positions,
+    calculate_partition_segment_widths,
+    calculate_unallocated_segments,
+    identify_disk_extent,
+    pixel_to_disk_offset,
+)
 
 
 class PartitionSegmentWidthTests(unittest.TestCase):
@@ -73,6 +79,79 @@ class PartitionSegmentWidthTests(unittest.TestCase):
         ]
         positions = calculate_partition_segment_positions(parts, 1000, 100)
         self.assertEqual(positions, [(0, 0), (50, 10)])
+
+
+    def test_unallocated_extents_exclude_reserved_gpt_metadata(self):
+        parts = [
+            {"Offset": 1_048_576, "Size": 4_194_304},
+            {"Offset": 10_485_760, "Size": 2_097_152},
+        ]
+        reserved = [
+            {"start_bytes": 0, "size_bytes": 1_048_576},
+            {"start_bytes": 19_922_944, "size_bytes": 1_048_576},
+        ]
+        self.assertEqual(
+            calculate_unallocated_segments(parts, 20_971_520, reserved),
+            [
+                (5_242_880, 10_485_760, 5_242_880),
+                (12_582_912, 19_922_944, 7_340_032),
+            ],
+        )
+
+    def test_unallocated_extents_merge_overlapping_reserved_and_partition_ranges(self):
+        parts = [
+            {"Offset": 100, "Size": 200},
+            {"Offset": 250, "Size": 200},
+        ]
+        reserved = [(0, 100), (400, 100)]
+        self.assertEqual(
+            calculate_unallocated_segments(parts, 1000, reserved),
+            [(500, 1000, 500)],
+        )
+
+    def test_pixel_to_disk_offset_uses_half_open_bar_bounds(self):
+        self.assertEqual(pixel_to_disk_offset(10, 10, 100, 1000), 0)
+        self.assertEqual(pixel_to_disk_offset(109, 10, 100, 1000), 990)
+        self.assertIsNone(pixel_to_disk_offset(110, 10, 100, 1000))
+        self.assertIsNone(pixel_to_disk_offset(9, 10, 100, 1000))
+
+    def test_hit_testing_identifies_partition_and_explicit_free_extent(self):
+        parts = [
+            {"Offset": 100, "Size": 200},
+            {"Offset": 600, "Size": 200},
+        ]
+        free = [(300, 300, 300)]
+        self.assertEqual(
+            identify_disk_extent(parts, free, 150),
+            {
+                "kind": "partition", "index": 0,
+                "start_bytes": 100, "size_bytes": 200, "offset_bytes": 150,
+            },
+        )
+        self.assertEqual(
+            identify_disk_extent(parts, free, 450),
+            {
+                "kind": "free_extent", "index": 0,
+                "start_bytes": 300, "size_bytes": 300, "offset_bytes": 450,
+            },
+        )
+
+    def test_hit_testing_returns_unknown_for_unverified_or_reserved_gaps(self):
+        parts = [{"Offset": 100, "Size": 200}]
+        self.assertEqual(
+            identify_disk_extent(parts, [], 500),
+            {"kind": "unknown", "offset_bytes": 500},
+        )
+
+    def test_hit_testing_rejects_overlapping_partition_candidates(self):
+        parts = [
+            {"Offset": 100, "Size": 300},
+            {"Offset": 200, "Size": 300},
+        ]
+        self.assertEqual(
+            identify_disk_extent(parts, [], 250),
+            {"kind": "ambiguous", "offset_bytes": 250},
+        )
 
     def test_empty_or_invalid_input_is_safe(self):
         self.assertEqual(calculate_partition_segment_widths([], 1000, 100), [])
