@@ -239,6 +239,30 @@ class MainWindowConstructionTests(unittest.TestCase):
         self.assertEqual(label_font.pointSize(), 12)
         self.assertTrue(label_font.bold())
 
+    def test_partition_map_reports_unallocated_segments_by_absolute_offsets(self):
+        self.assertEqual(
+            PartitionMap.unallocated_segments(
+                [
+                    {"Offset": 100, "Size": 200},
+                    {"Offset": 600, "Size": 200},
+                ],
+                1000,
+            ),
+            [(0, 100, 100), (300, 600, 300), (800, 1000, 200)],
+        )
+
+    def test_partition_map_unallocated_segments_merge_overlaps_safely(self):
+        self.assertEqual(
+            PartitionMap.unallocated_segments(
+                [
+                    {"Offset": 100, "Size": 400},
+                    {"Offset": 300, "Size": 400},
+                ],
+                1000,
+            ),
+            [(0, 100, 100), (700, 1000, 300)],
+        )
+
     def test_partition_map_only_divides_between_partitions(self):
         partition_map = PartitionMap()
         try:
