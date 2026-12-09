@@ -333,6 +333,37 @@ class MainWindowConstructionTests(unittest.TestCase):
             partition_map.close()
 
 
+    def test_partition_context_menu_lists_but_disables_unimplemented_writes(self):
+        from PySide6.QtWidgets import QMenu
+
+        partition_map = PartitionMap()
+        captured = []
+        target = {
+            "kind": "partition",
+            "index": 0,
+            "start_bytes": 1024 * 1024,
+            "size_bytes": 4 * 1024 * 1024,
+        }
+        try:
+            with patch.object(
+                QMenu,
+                "exec",
+                autospec=True,
+                side_effect=lambda menu, *args: captured.extend(
+                    (action.text(), action.isEnabled(), action.toolTip())
+                    for action in menu.actions()
+                ),
+            ):
+                partition_map._show_segment_context_menu(target, QPoint(10, 10))
+
+            states = {label: (enabled, tip) for label, enabled, tip in captured if label}
+            self.assertTrue(states["查看分区属性"][0])
+            for label in ("删除分区", "格式化分区", "扩容 / 调整分区大小", "复制分区"):
+                self.assertFalse(states[label][0])
+                self.assertIn("暂不可用", states[label][1])
+        finally:
+            partition_map.close()
+
     def test_partition_map_only_divides_between_partitions(self):
         partition_map = PartitionMap()
         try:
