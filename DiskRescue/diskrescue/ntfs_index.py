@@ -171,6 +171,7 @@ def is_ntfs_volume(root_path: str) -> bool:
         import ctypes
         from ctypes import wintypes
 
+        volume_name = ctypes.create_unicode_buffer(261)
         fs_name = ctypes.create_unicode_buffer(64)
         serial = wintypes.DWORD()
         max_component = wintypes.DWORD()
@@ -184,9 +185,9 @@ def is_ntfs_volume(root_path: str) -> bool:
         ]
         function.restype = wintypes.BOOL
         ok = function(
-            os.path.abspath(root_path), fs_name, len(fs_name),
+            os.path.abspath(root_path), volume_name, len(volume_name),
             ctypes.byref(serial), ctypes.byref(max_component),
-            ctypes.byref(flags), None, 0,
+            ctypes.byref(flags), fs_name, len(fs_name),
         )
         return bool(ok and fs_name.value.upper() == "NTFS")
     except (AttributeError, OSError, TypeError, ValueError):
@@ -203,6 +204,7 @@ def volume_identity(root_path: str) -> str:
     drive, _ = os.path.splitdrive(root)
     if len(drive) != 2 or drive[1] != ":":
         raise ValueError("索引缓存需要带盘符的卷路径")
+    volume_name = ctypes.create_unicode_buffer(261)
     fs_name = ctypes.create_unicode_buffer(64)
     serial = wintypes.DWORD()
     max_component = wintypes.DWORD()
@@ -216,8 +218,8 @@ def volume_identity(root_path: str) -> str:
     ]
     function.restype = wintypes.BOOL
     ok = function(
-        root, fs_name, len(fs_name), ctypes.byref(serial),
-        ctypes.byref(max_component), ctypes.byref(flags), None, 0,
+        root, volume_name, len(volume_name), ctypes.byref(serial),
+        ctypes.byref(max_component), ctypes.byref(flags), fs_name, len(fs_name),
     )
     if not ok:
         raise ctypes.WinError(ctypes.get_last_error())
