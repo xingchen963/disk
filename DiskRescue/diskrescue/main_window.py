@@ -352,7 +352,7 @@ class PartitionMap(QWidget):
             painter.drawText(
                 label_rect,
                 Qt.AlignmentFlag.AlignCenter,
-                f"未分配空间\\n{human_bytes(size)}",
+                f"未分配空间\n{human_bytes(size)}",
             )
 
         painter.setPen(QPen(QColor("#a9b7c7"), 1))
