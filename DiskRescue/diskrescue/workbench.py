@@ -11,7 +11,7 @@ import posixpath
 from collections import OrderedDict
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, QThread, Signal, QUrl, QMimeData, QFile
+from PySide6.QtCore import Qt, QTimer, QThread, Signal, QUrl, QMimeData, QFile, QEvent
 from PySide6.QtGui import QAction, QColor, QPalette, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -75,6 +75,46 @@ from .ntfs_index import (
 
 
 USER_ROLE = Qt.ItemDataRole.UserRole
+
+
+class FileResultsTable(QTableWidget):
+    """File table that displays an empty-state message in the center of its data area."""
+
+    def __init__(self, rows=0, columns=0, parent=None):
+        super().__init__(rows, columns, parent)
+        self._empty_state_label = QLabel("", self.viewport())
+        self._empty_state_label.setObjectName("fileTableEmptyState")
+        self._empty_state_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_state_label.setWordWrap(True)
+        self._empty_state_label.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        self._empty_state_label.setStyleSheet(
+            "QLabel { color: #c2cfdd; font-size: 17px; font-weight: 600; "
+            "background: transparent; padding: 24px; }"
+        )
+        self.viewport().installEventFilter(self)
+        self._empty_state_label.hide()
+
+    def set_empty_state(self, message: str = "", error: bool = False):
+        text = str(message or "")
+        self._empty_state_label.setText(text)
+        color = "#f0a6a6" if error else "#c2cfdd"
+        self._empty_state_label.setStyleSheet(
+            "QLabel { "
+            f"color: {color}; "
+            "font-size: 17px; font-weight: 600; "
+            "background: transparent; padding: 24px; }"
+        )
+        self._empty_state_label.setGeometry(self.viewport().rect())
+        self._empty_state_label.setVisible(bool(text))
+        if text:
+            self._empty_state_label.raise_()
+
+    def eventFilter(self, watched, event):
+        if watched is self.viewport() and event.type() == QEvent.Type.Resize:
+            self._empty_state_label.setGeometry(self.viewport().rect())
+        return super().eventFilter(watched, event)
 
 
 class DirectoryReadWorker(QThread):
@@ -947,7 +987,7 @@ class MainWindow(QMainWindow):
         self.file_id_hint.setWordWrap(True)
         layout.addWidget(self.file_id_hint)
 
-        self.file_table = QTableWidget(0, 7)
+        self.file_table = FileResultsTable(0, 7)
         self.file_table.setHorizontalHeaderLabels([
             "类型", "名称", "大小 / 子项", "修改时间", "创建时间", "属性", "文件 ID / CNID"
         ])
@@ -1861,6 +1901,7 @@ class MainWindow(QMainWindow):
         self._browser_history = []
         self._browser_report = None
         self.file_table.setRowCount(0)
+        self.file_table.set_empty_state("")
         self.file_summary.setText(message)
         self.file_preview.clear()
         self.file_path_edit.clear()
@@ -1980,6 +2021,7 @@ class MainWindow(QMainWindow):
         self._browser_path = target
         self._update_browser_navigation()
         self.file_table.setRowCount(0)
+        self.file_table.set_empty_state("")
         self.file_preview.clear()
         self.file_summary.setText(f"正在读取目录：{target}")
 
@@ -2026,6 +2068,7 @@ class MainWindow(QMainWindow):
         token = self._browser_generation
         self._browser_search_active = not force_rebuild
         self.file_table.setRowCount(0)
+        self.file_table.set_empty_state("正在重建索引，请稍候……" if force_rebuild else "正在搜索，请稍候……")
         self.file_preview.clear()
         if force_rebuild:
             self.file_summary.setText(
@@ -2091,7 +2134,10 @@ class MainWindow(QMainWindow):
         self.file_search_progress.setTextVisible(True)
         self.file_index_button.setEnabled(is_ntfs_volume(self._browser_root))
         if result.get("error"):
-            self.file_summary.setText(result["error"])
+            error_message = str(result["error"])
+            self.file_summary.setText(error_message)
+            self.file_table.setRowCount(0)
+            self.file_table.set_empty_state(f"搜索失败：\\n{error_message}", error=True)
             self.file_search_progress.setFormat("失败")
             self.file_search_progress_label.setText("搜索失败")
             self.statusBar().showMessage(result["error"], 8000)
@@ -2180,8 +2226,10 @@ class MainWindow(QMainWindow):
             while len(self._directory_cache) > 12:
                 self._directory_cache.popitem(last=False)
         if result.get("error"):
-            self.file_summary.setText(result["error"])
+            error_message = str(result["error"])
+            self.file_summary.setText(error_message)
             self.file_table.setRowCount(0)
+            self.file_table.set_empty_state(error_message, error=True)
             return
 
         entries = result.get("entries", [])
@@ -2287,6 +2335,9 @@ class MainWindow(QMainWindow):
         finally:
             self.file_table.blockSignals(signals_were_blocked)
             self.file_table.setUpdatesEnabled(True)
+        self.file_table.set_empty_state(
+            "" if entries else (empty_message or "当前目录为空，或 Catalog 中没有可显示的直接子项目。")
+        )
         if entries:
             self.file_table.selectRow(0)
             self._browser_item_selected(0, 1, -1, -1)
