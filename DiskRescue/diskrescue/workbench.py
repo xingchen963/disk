@@ -1949,8 +1949,8 @@ class MainWindow(QMainWindow):
 
     def _on_search_progress(self, token, scanned):
         if token == self._browser_generation:
-            self.file_search_progress_label.setText(f"已枚举 MFT 记录 {scanned:,} 项…")
-            self.statusBar().showMessage(f"正在建立 NTFS 文件索引……已枚举 {scanned:,} 条记录")
+            self.file_search_progress_label.setText(f"已处理 {scanned:,} 个项目…")
+            self.statusBar().showMessage(f"正在扫描或建立文件索引……已处理 {scanned:,} 个项目")
 
     def _cancel_file_search(self):
         active = [
@@ -2067,7 +2067,7 @@ class MainWindow(QMainWindow):
             summary += " · 来自 NTFS 本地索引快照"
         warnings = result.get("warnings") or []
         if warnings:
-            summary += f" · {len(warnings)} 个项目无法读取"
+            summary += " · " + "；".join(str(item) for item in warnings[:2])
         self.file_summary.setText(summary)
 
     def _on_directory_worker_finished(self, token, worker):
