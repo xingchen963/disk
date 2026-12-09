@@ -65,6 +65,12 @@ from .file_browser import (
     validate_file_open_target,
     windows_root_for_partition,
 )
+from .ntfs_index import (
+    NTFSIndex,
+    build_ntfs_index,
+    index_path_for_volume,
+    is_ntfs_volume,
+)
 
 
 USER_ROLE = Qt.ItemDataRole.UserRole
@@ -80,7 +86,23 @@ class DirectoryReadWorker(QThread):
         self.root_path = root_path
 
     def run(self):
-        result = list_windows_directory(self.path, self.root_path)
+        result = None
+        # Once a full NTFS index exists, directory navigation reads from the
+        # local database rather than enumerating the volume directory again.
+        try:
+            if is_ntfs_volume(self.root_path):
+                db_path = index_path_for_volume(self.root_path)
+                if os.path.isfile(db_path):
+                    with NTFSIndex(db_path, self.root_path) as index:
+                        result = index.list_directory(self.path)
+                    if result and not result.get("error"):
+                        result["warnings"] = [
+                            "当前目录来自最近一次完整 MFT 索引快照；文件变化后请重建索引。"
+                        ]
+        except Exception:
+            result = None
+        if result is None or result.get("error"):
+            result = list_windows_directory(self.path, self.root_path)
         self.completed.emit(self.token, result)
 
 
@@ -88,20 +110,74 @@ class DirectorySearchWorker(QThread):
     completed = Signal(int, object)
     progress = Signal(int)
 
-    def __init__(self, token: int, root_path: str, query: str, parent=None):
+    def __init__(
+        self, token: int, root_path: str, query: str,
+        parent=None, force_rebuild: bool = False,
+    ):
         super().__init__(parent)
         self.token = token
         self.root_path = root_path
         self.query = query
+        self.force_rebuild = force_rebuild
 
     def run(self):
         try:
-            result = search_windows_volume(
-                self.root_path,
-                self.query,
-                cancel_check=self.isInterruptionRequested,
-                progress_callback=self.progress.emit,
-            )
+            if is_ntfs_volume(self.root_path):
+                db_path = index_path_for_volume(self.root_path)
+                index_built = self.force_rebuild or not os.path.isfile(db_path)
+                if index_built:
+                    build_result = build_ntfs_index(
+                        self.root_path,
+                        db_path,
+                        cancel_check=self.isInterruptionRequested,
+                        progress_callback=self.progress.emit,
+                    )
+                    if not build_result.get("ok"):
+                        result = {
+                            "entries": [],
+                            "scanned": int(build_result.get("records", 0)),
+                            "truncated": False,
+                            "cancelled": bool(build_result.get("cancelled")),
+                            "warnings": [],
+                            "error": build_result.get("error") or "NTFS 索引建立失败。",
+                        }
+                        self.completed.emit(self.token, result)
+                        return
+
+                if not self.query.strip():
+                    result = {
+                        "entries": [],
+                        "scanned": int(build_result.get("records", 0)) if index_built else 0,
+                        "truncated": False,
+                        "cancelled": False,
+                        "warnings": [],
+                        "error": "",
+                        "indexed": True,
+                        "index_built": index_built,
+                        "rebuild_only": True,
+                    }
+                else:
+                    with NTFSIndex(db_path, self.root_path) as index:
+                        result = index.search(self.query, max_results=DEFAULT_SEARCH_RESULT_LIMIT)
+                    result["index_built"] = index_built
+                    result["warnings"] = list(result.get("warnings") or [])
+                    result["warnings"].append(
+                        "当前使用完整 MFT 索引快照；USN 增量同步尚未接入，"
+                        "文件创建、删除或重命名后请点击“重建索引”。"
+                    )
+            elif self.force_rebuild:
+                result = {
+                    "entries": [], "scanned": 0, "truncated": False,
+                    "cancelled": False, "warnings": [],
+                    "error": "当前卷不是 NTFS，不能建立 MFT 索引。",
+                }
+            else:
+                result = search_windows_volume(
+                    self.root_path,
+                    self.query,
+                    cancel_check=self.isInterruptionRequested,
+                    progress_callback=self.progress.emit,
+                )
         except Exception as exc:
             result = {
                 "entries": [],
@@ -109,7 +185,7 @@ class DirectorySearchWorker(QThread):
                 "truncated": False,
                 "cancelled": self.isInterruptionRequested(),
                 "warnings": [],
-                "error": f"搜索失败：{exc}",
+                "error": f"搜索或索引失败：{exc}",
             }
         self.completed.emit(self.token, result)
 
@@ -757,14 +833,20 @@ class MainWindow(QMainWindow):
 
         search_row = QHBoxLayout()
         self.file_search_edit = QLineEdit()
-        self.file_search_edit.setPlaceholderText("搜索当前分区内的文件名 / 文件夹名（递归）")
+        self.file_search_edit.setPlaceholderText("按文件名搜索；NTFS 首次使用先建立 MFT 索引")
         self.file_search_edit.returnPressed.connect(self._search_windows_volume)
-        self.file_search_button = QPushButton("搜索整个分区")
+        self.file_search_button = QPushButton("搜索")
         self.file_search_button.clicked.connect(self._search_windows_volume)
+        self.file_index_button = QPushButton("建立 / 重建 NTFS 索引")
+        self.file_index_button.setToolTip(
+            "首次扫描 MFT 并把索引保存在 Windows 系统盘；后续搜索和目录浏览优先使用本地索引"
+        )
+        self.file_index_button.clicked.connect(self._rebuild_ntfs_index)
         self.file_search_clear_button = QPushButton("清除搜索")
         self.file_search_clear_button.clicked.connect(self._clear_file_search)
         search_row.addWidget(self.file_search_edit, 1)
         search_row.addWidget(self.file_search_button)
+        search_row.addWidget(self.file_index_button)
         search_row.addWidget(self.file_search_clear_button)
         layout.addLayout(search_row)
 
@@ -1697,6 +1779,7 @@ class MainWindow(QMainWindow):
         self.file_search_edit.clear()
         self.file_search_edit.setEnabled(False)
         self.file_search_button.setEnabled(False)
+        self.file_index_button.setEnabled(False)
         self.file_search_clear_button.setEnabled(False)
         self.file_search_progress.setVisible(False)
         self.file_search_cancel_button.setVisible(False)
@@ -1716,6 +1799,10 @@ class MainWindow(QMainWindow):
             self.file_search_edit.setEnabled(True)
             self.file_search_button.setEnabled(True)
             self.file_search_clear_button.setEnabled(True)
+            try:
+                self.file_index_button.setEnabled(is_ntfs_volume(root))
+            except Exception:
+                self.file_index_button.setEnabled(False)
             self._navigate_windows_directory(root, add_history=False)
             return
 
@@ -1727,6 +1814,7 @@ class MainWindow(QMainWindow):
             self.file_go_button.setEnabled(True)
             self.file_search_edit.setEnabled(False)
             self.file_search_button.setEnabled(False)
+            self.file_index_button.setEnabled(False)
             self.file_search_clear_button.setEnabled(False)
             self._navigate_hfs_directory("/", add_history=False)
             return
@@ -1802,35 +1890,51 @@ class MainWindow(QMainWindow):
         worker.start()
 
     def _search_windows_volume(self):
-        if self._browser_kind != "windows" or not self._browser_root:
-            self.statusBar().showMessage("递归搜索仅支持已挂载的 Windows 分区。")
-            return
         query = self.file_search_edit.text().strip()
         if not query:
             self.statusBar().showMessage("请输入要搜索的文件名或文件夹名。")
             self.file_search_edit.setFocus()
             return
+        self._start_directory_search(query, force_rebuild=False)
 
+    def _rebuild_ntfs_index(self):
+        if self._browser_kind != "windows" or not self._browser_root:
+            return
+        self._start_directory_search("", force_rebuild=True)
+
+    def _start_directory_search(self, query: str, force_rebuild: bool):
+        if self._browser_kind != "windows" or not self._browser_root:
+            self.statusBar().showMessage("搜索和 NTFS 索引仅支持已挂载的 Windows 卷。")
+            return
         for worker in self._search_workers.values():
             if worker.isRunning():
                 worker.requestInterruption()
         self._browser_generation += 1
         token = self._browser_generation
-        self._browser_search_active = True
+        self._browser_search_active = not force_rebuild
         self.file_table.setRowCount(0)
         self.file_preview.clear()
-        self.file_summary.setText(
-            f"正在搜索整个分区：{query}（最多检查 {DEFAULT_SEARCH_SCAN_LIMIT:,} 项，"
-            f"最多显示 {DEFAULT_SEARCH_RESULT_LIMIT:,} 个结果，最长 {DEFAULT_SEARCH_TIME_LIMIT_SECONDS:.0f} 秒）"
-        )
+        if force_rebuild:
+            self.file_summary.setText(
+                "正在重新枚举 NTFS MFT 并重建本地索引。此过程只读扫描卷，索引写入 Windows 系统盘……"
+            )
+        else:
+            self.file_summary.setText(
+                f"正在搜索：{query}。NTFS 首次使用会先完整枚举 MFT；之后从本地索引查询。"
+            )
         self.file_search_button.setEnabled(False)
+        self.file_index_button.setEnabled(False)
         self.file_search_cancel_button.setEnabled(True)
         self.file_search_cancel_button.setVisible(True)
         self.file_search_progress.setRange(0, 0)
         self.file_search_progress.setTextVisible(False)
         self.file_search_progress.setVisible(True)
-        self.file_search_progress_label.setText("准备扫描…")
-        worker = DirectorySearchWorker(token, self._browser_root, query, self)
+        self.file_search_progress_label.setText(
+            "正在重建 NTFS 索引…" if force_rebuild else "准备查询 / 建立索引…"
+        )
+        worker = DirectorySearchWorker(
+            token, self._browser_root, query, self, force_rebuild=force_rebuild
+        )
         self._search_workers[token] = worker
         worker.completed.connect(self._on_windows_search_ready)
         worker.progress.connect(
@@ -1845,8 +1949,8 @@ class MainWindow(QMainWindow):
 
     def _on_search_progress(self, token, scanned):
         if token == self._browser_generation:
-            self.file_search_progress_label.setText(f"已检查 {scanned:,} 项…")
-            self.statusBar().showMessage(f"正在搜索整个分区……已检查 {scanned:,} 个项目")
+            self.file_search_progress_label.setText(f"已枚举 MFT 记录 {scanned:,} 项…")
+            self.statusBar().showMessage(f"正在建立 NTFS 文件索引……已枚举 {scanned:,} 条记录")
 
     def _cancel_file_search(self):
         active = [
@@ -1870,28 +1974,52 @@ class MainWindow(QMainWindow):
         self.file_search_progress.setRange(0, 1)
         self.file_search_progress.setValue(1)
         self.file_search_progress.setTextVisible(True)
+        self.file_search_button.setEnabled(True)
+        self.file_index_button.setEnabled(is_ntfs_volume(self._browser_root))
         if result.get("error"):
             self.file_summary.setText(result["error"])
-            self.file_search_progress.setFormat("搜索失败")
+            self.file_search_progress.setFormat("失败")
             return
+        if result.get("rebuild_only"):
+            self._directory_cache.clear()
+            self.file_table.setRowCount(0)
+            self.file_summary.setText(
+                f"NTFS 索引重建完成：{int(result.get('scanned', 0)):,} 条 MFT 记录。"
+                "后续目录浏览和文件名搜索将优先使用本地索引；文件变化后可再次重建。"
+            )
+            self.file_search_progress.setFormat("索引完成")
+            self.file_search_progress_label.setText("NTFS 索引已就绪")
+            return
+
         entries = result.get("entries", [])
         self._render_file_entries(entries)
         scanned = int(result.get("scanned", 0))
-        message = (
-            f"搜索“{self.file_search_edit.text().strip()}” · "
-            f"检查 {scanned:,} 项 · 找到 {len(entries):,} 个匹配项"
-        )
+        if result.get("indexed"):
+            message = (
+                f"NTFS 索引搜索“{self.file_search_edit.text().strip()}” · "
+                f"索引记录 {scanned:,} 条 · 找到 {len(entries):,} 个匹配项"
+            )
+            if result.get("index_built"):
+                self._directory_cache.clear()
+                message += " · 本次已完成首次 MFT 索引建立"
+        else:
+            message = (
+                f"搜索“{self.file_search_edit.text().strip()}” · "
+                f"检查 {scanned:,} 项 · 找到 {len(entries):,} 个匹配项"
+            )
         if result.get("truncated"):
             message += " · 已达到扫描或结果上限，请缩小关键词后重试"
         if result.get("cancelled"):
             message += " · 已取消"
         if result.get("warnings"):
-            message += f" · {len(result['warnings']):,} 个目录或项目无法读取"
+            message += " · " + "；".join(str(item) for item in result["warnings"][:2])
         if not entries:
             message += " · 没有匹配项"
         self.file_summary.setText(message)
         self.file_search_progress.setFormat("已取消" if result.get("cancelled") else "完成")
-        self.file_search_progress_label.setText(f"共检查 {scanned:,} 项")
+        self.file_search_progress_label.setText(
+            f"索引记录 {scanned:,} 条" if result.get("indexed") else f"已检查 {scanned:,} 项"
+        )
 
     def _on_search_worker_finished(self, token, worker):
         if self._search_workers.get(token) is worker:
@@ -1935,6 +2063,8 @@ class MainWindow(QMainWindow):
         )
         if result.get("truncated"):
             summary += " · 目录项目达到显示上限，列表已截断"
+        if result.get("indexed"):
+            summary += " · 来自 NTFS 本地索引快照"
         warnings = result.get("warnings") or []
         if warnings:
             summary += f" · {len(warnings)} 个项目无法读取"
