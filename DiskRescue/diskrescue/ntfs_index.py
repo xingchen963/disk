@@ -277,7 +277,7 @@ class NTFSIndex:
             raise ValueError("访问路径超出当前分区范围")
         relative = os.path.relpath(target, self.root_path)
         if relative in ("", "."):
-            return NTFS_ROOT_FILE_REFERENCE
+            return self.root_frn
         current = self.root_frn
         for component in relative.split(os.sep):
             row = self._connection.execute(
