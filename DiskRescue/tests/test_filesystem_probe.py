@@ -79,6 +79,28 @@ class FilesystemProbeTests(unittest.TestCase):
         result = probe_filesystem_bytes(data)
         self.assertEqual(result["filesystem"], "Apple APFS")
 
+    def test_supported_operations_include_signature_detection(self):
+        capabilities = get_filesystem_capabilities("NTFS")
+        self.assertIn("signature_detection", capabilities.supported_operations)
+        self.assertNotIn("file_content_read", capabilities.supported_operations)
+
+    def test_runtime_windows_operations_match_supported_operations(self):
+        result = probe_partition_filesystem(
+            lambda offset, length: b"",
+            1024 * 1024,
+            windows_filesystem="NTFS",
+            windows_mounted=True,
+        )
+        operations = result["capabilities"]["supported_operations"]
+        self.assertIn("signature_detection", operations)
+        self.assertIn("windows_volume_browse", operations)
+        self.assertIn("metadata_read", operations)
+        self.assertIn("directory_browse", operations)
+        self.assertIn("file_content_read", operations)
+        self.assertNotIn("raw_file_content_read", operations)
+        self.assertNotIn("repair", operations)
+        self.assertNotIn("format", operations)
+
     def test_hfs_plus_catalog_metadata_not_raw_file_content(self):
         data = bytearray(4096)
         data[1024:1026] = b"H+"
