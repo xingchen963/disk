@@ -1,7 +1,7 @@
-"""Initial partition-management workspace UI.
+"""Partition-management workspace with strictly read-only operation planning.
 
-This page is deliberately presentation-only until the matching partition-table
-and filesystem write backends have passed their safety gates.
+The page can enqueue and preview validated GPT create plans. It never executes
+them; table serialization and transaction backends remain disabled.
 """
 from __future__ import annotations
 
@@ -500,7 +500,7 @@ class PartitionManagerPage(QWidget):
                 else:
                     try:
                         available = any(
-                            extent.size_bytes >= model.disk.logical_sector_size
+                            extent.size_bytes >= int(0.001 * (1024 ** 3))
                             for extent in model.free_extents()
                         )
                     except (TypeError, ValueError) as exc:
@@ -532,7 +532,18 @@ class PartitionManagerPage(QWidget):
             return
 
         gib = 1024 ** 3
-        max_gib = max(model.disk.size_bytes / gib, 0.001)
+        try:
+            largest_free_extent = max(
+                (extent.size_bytes for extent in model.free_extents()),
+                default=0,
+            )
+        except (TypeError, ValueError) as exc:
+            self.operation_status.setText(f"无法计算可用空间：{exc}")
+            return
+        max_gib = largest_free_extent / gib
+        if max_gib < 0.001:
+            self.operation_status.setText("最大连续未分配空间不足 1 MiB，无法生成新建分区方案。")
+            return
         default_gib = min(100.0, max_gib)
         value, accepted = QInputDialog.getDouble(
             self,
@@ -743,7 +754,11 @@ class PartitionManagerPage(QWidget):
             self._current_disk_index = None
             self.clear_disk()
         elif selected_combo_index < 0:
+            self._clear_operation_queue()
             self._current_disk_index = None
+            self._planning_layout = None
+            self._planning_error = ""
+            self._update_operation_availability()
             self._layout = {}
             self.disk_summary.setText("请选择一块磁盘")
             self._set_device_identity(None)
