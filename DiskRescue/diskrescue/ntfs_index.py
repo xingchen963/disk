@@ -237,8 +237,12 @@ class NTFSIndex:
     def __init__(self, db_path: str, root_path: str):
         self.db_path = os.path.abspath(db_path)
         self.root_path = os.path.abspath(root_path)
+        # Path.as_uri percent-encodes spaces and non-ASCII characters.
+        # A manually concatenated file: URI breaks under common Windows user
+        # profile paths such as "C:\\Users\\First Last\\AppData\\Local".
+        database_uri = Path(self.db_path).as_uri() + "?mode=ro"
         self._connection = sqlite3.connect(
-            f"file:{Path(self.db_path).as_posix()}?mode=ro",
+            database_uri,
             uri=True, timeout=15.0,
         )
         self._connection.row_factory = sqlite3.Row
