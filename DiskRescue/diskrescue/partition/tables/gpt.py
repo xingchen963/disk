@@ -289,6 +289,8 @@ def parse_gpt(
     protective_entries = []
     hybrid_entries = []
     expected_protective_size = min(total_lbas - 1, 0xFFFFFFFF)
+    observed_protective_size_matches = False
+    observed_protective_size_saturated = False
     if len(mbr) >= 512 and mbr[510:512] == b"\x55\xAA":
         for slot in range(4):
             entry = mbr[446 + slot * 16:462 + slot * 16]
@@ -297,11 +299,34 @@ def parse_gpt(
                 continue
             if part_type == 0xEE:
                 start_lba, sector_count = struct.unpack_from("<II", entry, 8)
-                if start_lba == 1 and sector_count == expected_protective_size:
+                # UEFI specifies the exact disk size when it fits in 32 bits.
+                # Some partitioning tools nevertheless write 0xFFFFFFFF on
+                # smaller disks. Linux accepts that widespread compatibility
+                # variant, so retain it as a warning rather than rejecting an
+                # otherwise structurally valid protective MBR.
+                if start_lba == 1 and (
+                    sector_count == expected_protective_size
+                    or sector_count == 0xFFFFFFFF
+                ):
                     protective_entries.append(slot)
+                    observed_protective_size_matches |= (
+                        sector_count == expected_protective_size
+                    )
+                    observed_protective_size_saturated |= (
+                        sector_count == 0xFFFFFFFF
+                        and sector_count != expected_protective_size
+                    )
             else:
                 hybrid_entries.append(slot)
     protective_mbr_valid = len(protective_entries) == 1
+    protective_mbr_size_matches_disk = (
+        protective_mbr_valid and observed_protective_size_matches
+    )
+    protective_mbr_size_saturated = (
+        protective_mbr_valid
+        and observed_protective_size_saturated
+        and not protective_mbr_size_matches_disk
+    )
     protective_mbr_hybrid = protective_mbr_valid and bool(hybrid_entries)
 
     signature_found = primary_signature or backup_signature or protective_mbr_valid
@@ -321,6 +346,11 @@ def parse_gpt(
         warnings.append("Backup GPT: " + backup_error)
     if not protective_mbr_valid:
         warnings.append("protective MBR is missing or invalid")
+    if protective_mbr_size_saturated:
+        warnings.append(
+            "保护 MBR 的 SizeInLBA 使用 0xFFFFFFFF 饱和值，未精确匹配本盘容量；"
+            "按常见分区工具兼容格式接受，分区边界仍以 GPT 主/备表为准。"
+        )
     if protective_mbr_hybrid:
         warnings.append("hybrid MBR detected; automatic write planning is disabled")
 
@@ -337,6 +367,8 @@ def parse_gpt(
                 "backup_entries_crc_valid": bool(backup and backup.get("entries_crc_valid")),
                 "copies_consistent": False,
                 "protective_mbr_valid": protective_mbr_valid,
+                "protective_mbr_size_matches_disk": protective_mbr_size_matches_disk,
+                "protective_mbr_size_saturated": protective_mbr_size_saturated,
                 "metadata_extents": [_extent(0, sector_size)],
             },
         }
@@ -397,6 +429,8 @@ def parse_gpt(
         "backup_entries_crc_valid": bool(backup_valid),
         "copies_consistent": copies_consistent,
         "protective_mbr_valid": protective_mbr_valid,
+        "protective_mbr_size_matches_disk": protective_mbr_size_matches_disk,
+        "protective_mbr_size_saturated": protective_mbr_size_saturated,
         "metadata_extents": unique_extents,
         "warnings": warnings,
     }
