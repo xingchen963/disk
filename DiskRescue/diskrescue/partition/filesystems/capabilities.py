@@ -41,10 +41,10 @@ class FilesystemCapabilities:
     def supported_operations(self) -> tuple[str, ...]:
         return tuple(
             field for field in (
-                "windows_volume_browse", "metadata_read", "directory_browse",
-                "file_content_read", "check", "format", "resize", "shrink",
-                "grow", "change_label", "clone", "repair", "decrypt",
-                "file_recovery", "partition_write",
+                "signature_detection", "windows_volume_browse", "metadata_read",
+                "directory_browse", "file_content_read", "raw_file_content_read",
+                "check", "format", "resize", "shrink", "grow", "change_label",
+                "clone", "repair", "decrypt", "file_recovery", "partition_write",
             )
             if getattr(self, field)
         )
