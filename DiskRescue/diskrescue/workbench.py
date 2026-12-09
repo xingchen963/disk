@@ -70,6 +70,7 @@ from .ntfs_index import (
     build_ntfs_index,
     index_path_for_volume,
     is_ntfs_volume,
+    synchronize_ntfs_index,
 )
 
 
@@ -93,12 +94,31 @@ class DirectoryReadWorker(QThread):
             if is_ntfs_volume(self.root_path):
                 db_path = index_path_for_volume(self.root_path)
                 if os.path.isfile(db_path):
-                    with NTFSIndex(db_path, self.root_path) as index:
-                        result = index.list_directory(self.path)
-                    if result and not result.get("error"):
-                        result["warnings"] = [
-                            "当前目录来自最近一次完整 MFT 索引快照；文件变化后请重建索引。"
-                        ]
+                    sync = synchronize_ntfs_index(self.root_path, db_path)
+                    if sync.get("ok") or sync.get("needs_rebuild"):
+                        with NTFSIndex(db_path, self.root_path) as index:
+                            result = index.list_directory(self.path)
+                        if result and not result.get("error"):
+                            warnings = []
+                            if sync.get("changed"):
+                                warnings.append(
+                                    f"已从 USN Journal 增量同步：更新 {sync.get('updated', 0)} 项、"
+                                    f"删除 {sync.get('deleted', 0)} 项。"
+                                )
+                            if sync.get("warning"):
+                                warnings.append(str(sync["warning"]))
+                            if sync.get("needs_rebuild"):
+                                warnings.append(
+                                    str(sync.get("error") or "USN Journal 不连续；当前索引可能过期，请重建。")
+                                )
+                            if not sync.get("supported"):
+                                warnings.append(str(sync.get("warning") or "未启用 USN Journal，当前为索引快照。"))
+                            result["warnings"] = warnings
+                            result["indexed"] = True
+                            if sync.get("needs_rebuild"):
+                                # Do not claim the stale index is current. Use
+                                # the mounted Windows directory view instead.
+                                result = None
         except Exception:
             result = None
         if result is None or result.get("error"):
@@ -125,6 +145,16 @@ class DirectorySearchWorker(QThread):
             if is_ntfs_volume(self.root_path):
                 db_path = index_path_for_volume(self.root_path)
                 index_built = self.force_rebuild or not os.path.isfile(db_path)
+                sync_result = None
+                if not index_built:
+                    sync_result = synchronize_ntfs_index(
+                        self.root_path,
+                        db_path,
+                        cancel_check=self.isInterruptionRequested,
+                        progress_callback=self.progress.emit,
+                    )
+                    if sync_result.get("needs_rebuild"):
+                        index_built = True
                 if index_built:
                     build_result = build_ntfs_index(
                         self.root_path,
@@ -161,10 +191,21 @@ class DirectorySearchWorker(QThread):
                         result = index.search(self.query, max_results=DEFAULT_SEARCH_RESULT_LIMIT)
                     result["index_built"] = index_built
                     result["warnings"] = list(result.get("warnings") or [])
-                    result["warnings"].append(
-                        "当前使用完整 MFT 索引快照；USN 增量同步尚未接入，"
-                        "文件创建、删除或重命名后请点击“重建索引”。"
-                    )
+                    if sync_result and sync_result.get("changed"):
+                        result["warnings"].append(
+                            f"已从 USN Journal 增量同步：更新 {sync_result.get('updated', 0)} 项、"
+                            f"删除 {sync_result.get('deleted', 0)} 项。"
+                        )
+                    if sync_result and sync_result.get("warning"):
+                        result["warnings"].append(str(sync_result["warning"]))
+                    if sync_result and sync_result.get("error") and not sync_result.get("needs_rebuild"):
+                        result["warnings"].append(str(sync_result["error"]))
+                    if build_result.get("warning"):
+                        result["warnings"].append(str(build_result["warning"]))
+                    if sync_result and sync_result.get("supported") is False:
+                        result["warnings"].append(
+                            "该卷没有可用的 USN Journal；索引不能自动跟踪文件变化。"
+                        )
             elif self.force_rebuild:
                 result = {
                     "entries": [], "scanned": 0, "truncated": False,
@@ -2020,7 +2061,8 @@ class MainWindow(QMainWindow):
             self.file_table.setRowCount(0)
             self.file_summary.setText(
                 f"NTFS 索引重建完成：{int(result.get('scanned', 0)):,} 条 MFT 记录。"
-                "后续目录浏览和文件名搜索将优先使用本地索引；文件变化后可再次重建。"
+                "后续目录浏览和文件名搜索将优先使用本地索引；"
+                "USN Journal 可用时将自动增量同步。"
             )
             self.file_search_progress.setFormat("索引完成")
             self.file_search_progress_label.setText("NTFS 索引已就绪")
