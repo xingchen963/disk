@@ -19,11 +19,21 @@ The Windows file browser can use the local index for directory listing and name 
 
 The SQLite file is stored on the Windows system volume, not on the volume being indexed.
 
-## Important limitation in this first iteration
+## USN Journal incremental synchronization
 
-USN Journal incremental replay is not implemented yet. The index represents a full-scan snapshot. After files are created, deleted, renamed or moved, use **Build / Rebuild NTFS Index** before relying on search results. The UI surfaces this limitation instead of claiming the index is live.
+When the volume has an active USN Journal, the index stores its Journal ID and the last fully applied USN position.
 
-The next implementation step is to add journal identity / range validation and `FSCTL_READ_USN_JOURNAL` replay. The journal ID and `FirstUsn` range must be checked; if the journal is recreated or entries have been deleted, DiskRescue must discard the incremental path and perform a full rebuild.
+- The initial MFT enumeration captures the Journal ID / NextUsn before scanning, then replays journal records that arrived during enumeration before publishing the index.
+- Subsequent directory navigation, refreshes and searches query the current journal and use `FSCTL_READ_USN_JOURNAL` to apply changes to SQLite.
+- File create, delete, rename-old, rename-new, basic-information and reparse-point events update the matching file-reference / parent-reference rows.
+- FTS5 rows are updated in the same SQLite transaction as the directory index.
+- Hard-link change events deliberately invalidate the incremental path and require a full MFT rebuild; the current implementation does not guess how to reconcile multiple names.
+- The saved Journal ID and USN position are checked against the current ID, `FirstUsn` and `LowestValidUsn`. Journal recreation, deletion, wrap/truncation gaps, stalled reads or unrecognized state fail closed and trigger a full rebuild on the next search.
+- If the volume has no active USN Journal, DiskRescue keeps a clearly identified snapshot and reports that automatic updates are unavailable. It does not create a Journal because that would modify the volume.
+
+## Remaining limitations
+
+The index is refreshed on directory navigation, refresh and search; there is not yet a permanent background watcher while the browser is idle. Non-NTFS volumes continue using their existing browser/search backends. The index is for names and directory relationships, not file-content search. The current NTFS raw indexer supports drive-letter volumes only.
 
 ## Known scope
 
