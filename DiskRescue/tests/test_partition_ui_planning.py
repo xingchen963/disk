@@ -114,7 +114,7 @@ class PartitionUIPlanningAdapterTests(unittest.TestCase):
 
         model = build_planning_layout(make_device(), raw)
 
-        self.assertEqual(model.partitions[0].mount_points, (r"F:\\",))
+        self.assertEqual(model.partitions[0].mount_points, ("F:\\",))
         self.assertTrue(model.partitions[0].attributes["is_mounted"])
 
 
