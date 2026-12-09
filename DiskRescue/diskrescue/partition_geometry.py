@@ -105,3 +105,34 @@ def calculate_partition_segment_widths(
         widths[index] = effective_minimum
 
     return widths
+
+def calculate_partition_segment_positions(
+    partitions: list[dict[str, Any]],
+    disk_total_bytes: int,
+    bar_width_pixels: int,
+) -> list[tuple[int, int]]:
+    """Map each partition's absolute byte extent to pixel offset and width.
+
+    Unlike proportional packing, this preserves real gaps between partitions.
+    A zero-width result means the partition is smaller than one display pixel;
+    it remains available in the partition list and details panel.
+    """
+    total = max(0, int(disk_total_bytes or 0))
+    width = max(0, int(bar_width_pixels or 0))
+    if total <= 0 or width <= 0:
+        return [(0, 0) for _ in partitions]
+
+    result = []
+    for part in partitions:
+        try:
+            start = max(0, int(part.get("Offset") or 0))
+            size = max(0, int(part.get("Size") or 0))
+        except (AttributeError, TypeError, ValueError):
+            result.append((0, 0))
+            continue
+        end = min(total, start + size)
+        start = min(start, total)
+        left = int(width * start / total + 0.5)
+        right = int(width * end / total + 0.5)
+        result.append((left, max(0, right - left)))
+    return result
