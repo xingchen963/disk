@@ -2137,7 +2137,7 @@ class MainWindow(QMainWindow):
             error_message = str(result["error"])
             self.file_summary.setText(error_message)
             self.file_table.setRowCount(0)
-            self.file_table.set_empty_state(f"搜索失败：\\n{error_message}", error=True)
+            self.file_table.set_empty_state(f"搜索失败：\n{error_message}", error=True)
             self.file_search_progress.setFormat("失败")
             self.file_search_progress_label.setText("搜索失败")
             self.statusBar().showMessage(result["error"], 8000)
