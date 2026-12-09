@@ -15,7 +15,7 @@ class FilesystemCapabilityTests(unittest.TestCase):
         self.assertFalse(capabilities.resize)
         self.assertFalse(capabilities.repair)
         self.assertFalse(capabilities.writable)
-        self.assertEqual(capabilities.supported_operations, ())
+        self.assertEqual(capabilities.supported_operations, ("signature_detection",))
 
     def test_existing_detector_names_are_normalized(self):
         cases = {
