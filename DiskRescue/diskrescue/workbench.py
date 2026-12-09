@@ -913,7 +913,8 @@ class MainWindow(QMainWindow):
         self.file_search_button.clicked.connect(self._search_windows_volume)
         self.file_index_button = QPushButton("建立 / 重建 NTFS 索引")
         self.file_index_button.setToolTip(
-            "首次扫描 MFT 并把索引保存在 Windows 系统盘；后续搜索和目录浏览优先使用本地索引"
+            "建立或重建只读 MFT 快照索引，索引保存在 Windows 系统盘。"
+            "即使卷未启用 USN Journal，也允许建立快照；此时不支持增量同步。"
         )
         self.file_index_button.clicked.connect(self._rebuild_ntfs_index)
         self.file_index_button.setEnabled(False)
@@ -1569,7 +1570,31 @@ class MainWindow(QMainWindow):
 
         parts = layout.get("partitions", [])
         if parts:
-            self._select_partition(0)
+            # Prefer a mounted NTFS volume so the file browser and MFT index
+            # controls are immediately available. Selecting partition 0
+            # unconditionally often lands on an unmounted EFI/MSR partition.
+            selected_index = next(
+                (
+                    index for index, part in enumerate(parts)
+                    if (
+                        (root := windows_root_for_partition(part))
+                        and is_ntfs_volume(root)
+                    )
+                ),
+                None,
+            )
+            if selected_index is None:
+                # Keep the browser useful on non-NTFS disks when a mounted
+                # Windows volume exists; the NTFS-only index button remains
+                # disabled for those filesystems.
+                selected_index = next(
+                    (
+                        index for index, part in enumerate(parts)
+                        if windows_root_for_partition(part)
+                    ),
+                    0,
+                )
+            self._select_partition(selected_index)
         else:
             self._show_disk_properties(device, payload, layout)
 
@@ -1880,12 +1905,22 @@ class MainWindow(QMainWindow):
                 if is_ntfs_volume(root):
                     self._browser_ntfs_db_path = index_path_for_volume(root)
                     self.file_index_button.setEnabled(True)
+                    self.file_index_button.setToolTip(
+                        "当前选择的是已挂载 NTFS 卷。可建立/重建完整 MFT 快照；"
+                        "USN Journal 未启用时仍可建立，只是不支持增量同步。"
+                    )
                 else:
                     self._browser_ntfs_db_path = ""
                     self.file_index_button.setEnabled(False)
-            except Exception:
+                    self.file_index_button.setToolTip(
+                        "当前卷不是 NTFS，不能建立 MFT 索引；普通目录浏览仍可使用。"
+                    )
+            except Exception as exc:
                 self._browser_ntfs_db_path = ""
                 self.file_index_button.setEnabled(False)
+                self.file_index_button.setToolTip(
+                    f"无法验证当前卷是否为 NTFS：{exc}"
+                )
             self._navigate_windows_directory(root, add_history=False)
             return
 
