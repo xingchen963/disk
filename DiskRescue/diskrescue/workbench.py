@@ -902,13 +902,8 @@ class MainWindow(QMainWindow):
 
         search_row = QHBoxLayout()
         self.file_search_edit = QLineEdit()
-        self.file_search_edit.setPlaceholderText("输入文件名实时搜索；NTFS 首次使用先建立 MFT 索引")
+        self.file_search_edit.setPlaceholderText("输入文件名或文件夹名，按 Enter 或点击“搜索”开始")
         self.file_search_edit.returnPressed.connect(self._search_windows_volume)
-        self.file_search_edit.textEdited.connect(self._schedule_indexed_ntfs_search)
-        self.file_search_debounce_timer = QTimer(self)
-        self.file_search_debounce_timer.setSingleShot(True)
-        self.file_search_debounce_timer.setInterval(220)
-        self.file_search_debounce_timer.timeout.connect(self._search_windows_volume)
         self.file_search_button = QPushButton("搜索")
         self.file_search_button.clicked.connect(self._search_windows_volume)
         self.file_index_button = QPushButton("建立 / 重建 NTFS 索引")
@@ -1854,7 +1849,6 @@ class MainWindow(QMainWindow):
         )
 
     def _reset_file_browser(self, message):
-        self.file_search_debounce_timer.stop()
         self._browser_generation += 1
         for worker in self._search_workers.values():
             if worker.isRunning():
@@ -1965,7 +1959,6 @@ class MainWindow(QMainWindow):
         self.file_go_button.setEnabled(self._browser_kind in {"windows", "hfs"})
 
     def _navigate_windows_directory(self, path, add_history=True):
-        self.file_search_debounce_timer.stop()
         target = os.path.abspath(os.path.normpath(path))
         if not self._browser_root or not self._path_is_within_root(target, self._browser_root):
             self.file_summary.setText("访问路径超出当前分区范围，已阻止。")
@@ -1978,6 +1971,7 @@ class MainWindow(QMainWindow):
         self.file_search_progress.setVisible(False)
         self.file_search_cancel_button.setVisible(False)
         self.file_search_cancel_button.setEnabled(False)
+        self.file_search_edit.setEnabled(True)
         self.file_search_button.setEnabled(True)
         if self.file_search_edit.text():
             self.file_search_edit.clear()
@@ -2009,25 +2003,7 @@ class MainWindow(QMainWindow):
         worker.finished.connect(worker.deleteLater)
         worker.start()
 
-    def _schedule_indexed_ntfs_search(self, text: str):
-        # Only switch to Everything-style live search after a completed local
-        # MFT snapshot exists. The first use must remain an explicit full build.
-        if not str(text).strip():
-            self.file_search_debounce_timer.stop()
-            if self._browser_search_active:
-                self._clear_file_search()
-            return
-        if (
-            self._browser_kind != "windows"
-            or not self._browser_ntfs_db_path
-            or not os.path.isfile(self._browser_ntfs_db_path)
-        ):
-            self.file_search_debounce_timer.stop()
-            return
-        self.file_search_debounce_timer.start()
-
     def _search_windows_volume(self):
-        self.file_search_debounce_timer.stop()
         query = self.file_search_edit.text().strip()
         if not query:
             self.statusBar().showMessage("请输入要搜索的文件名或文件夹名。")
@@ -2060,6 +2036,7 @@ class MainWindow(QMainWindow):
             self.file_summary.setText(
                 f"正在搜索：{query}。NTFS 首次使用会先完整枚举 MFT；之后从本地索引查询。"
             )
+        self.file_search_edit.setEnabled(False)
         self.file_search_button.setEnabled(False)
         self.file_index_button.setEnabled(False)
         self.file_search_cancel_button.setEnabled(True)
@@ -2106,6 +2083,7 @@ class MainWindow(QMainWindow):
     def _on_windows_search_ready(self, token, result):
         if token != self._browser_generation or self._browser_kind != "windows":
             return
+        self.file_search_edit.setEnabled(True)
         self.file_search_button.setEnabled(True)
         self.file_search_cancel_button.setEnabled(False)
         self.file_search_cancel_button.setVisible(False)
@@ -2117,6 +2095,8 @@ class MainWindow(QMainWindow):
         if result.get("error"):
             self.file_summary.setText(result["error"])
             self.file_search_progress.setFormat("失败")
+            self.file_search_progress_label.setText("搜索失败")
+            self.statusBar().showMessage(result["error"], 8000)
             return
         if result.get("rebuild_only"):
             self._directory_cache.clear()
@@ -2135,7 +2115,11 @@ class MainWindow(QMainWindow):
             return
 
         entries = result.get("entries", [])
-        self._render_file_entries(entries)
+        if result.get("cancelled"):
+            empty_message = "搜索已取消，没有返回结果。"
+        else:
+            empty_message = "没有找到匹配的文件或文件夹。请检查关键词，或尝试缩短关键词后重新搜索。"
+        self._render_file_entries(entries, empty_message=empty_message)
         scanned = int(result.get("scanned", 0))
         if result.get("indexed"):
             message = (
@@ -2154,22 +2138,27 @@ class MainWindow(QMainWindow):
             message += " · 已达到扫描或结果上限，请缩小关键词后重试"
         if result.get("cancelled"):
             message += " · 已取消"
+        elif not entries:
+            message += " · 未找到匹配文件或文件夹，请检查或缩短关键词后重试"
         if result.get("warnings"):
             message += " · " + "；".join(str(item) for item in result["warnings"][:2])
-        if not entries:
-            message += " · 没有匹配项"
         self.file_summary.setText(message)
         self.file_search_progress.setFormat("已取消" if result.get("cancelled") else "完成")
-        self.file_search_progress_label.setText(
-            f"索引记录 {scanned:,} 条" if result.get("indexed") else f"已检查 {scanned:,} 项"
-        )
+        if result.get("cancelled"):
+            self.file_search_progress_label.setText("搜索已取消")
+        elif not entries:
+            self.file_search_progress_label.setText("没有匹配项")
+            self.statusBar().showMessage("搜索完成：没有找到匹配的文件或文件夹。", 8000)
+        else:
+            self.file_search_progress_label.setText(
+                f"索引记录 {scanned:,} 条" if result.get("indexed") else f"已检查 {scanned:,} 项"
+            )
 
     def _on_search_worker_finished(self, token, worker):
         if self._search_workers.get(token) is worker:
             self._search_workers.pop(token, None)
 
     def _clear_file_search(self):
-        self.file_search_debounce_timer.stop()
         if self._browser_kind != "windows":
             return
         self.file_search_edit.clear()
@@ -2241,7 +2230,7 @@ class MainWindow(QMainWindow):
             "HFS+ 文件内容读取尚未开放。"
         )
 
-    def _render_file_entries(self, entries):
+    def _render_file_entries(self, entries, empty_message=None):
         self.file_table.setUpdatesEnabled(False)
         signals_were_blocked = self.file_table.blockSignals(True)
         try:
@@ -2306,7 +2295,9 @@ class MainWindow(QMainWindow):
         else:
             self.file_open_button.setEnabled(False)
             self.file_preview_button.setEnabled(False)
-            self.file_preview.setPlainText("当前目录为空，或 Catalog 中没有可显示的直接子项目。")
+            self.file_preview.setPlainText(
+                empty_message or "当前目录为空，或 Catalog 中没有可显示的直接子项目。"
+            )
 
     def _browser_item_selected(self, row, column, previous_row, previous_column):
         if row < 0:
