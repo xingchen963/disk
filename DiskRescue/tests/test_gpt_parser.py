@@ -96,6 +96,8 @@ class GPTParserTests(unittest.TestCase):
         self.assertTrue(metadata["backup_entries_crc_valid"])
         self.assertTrue(metadata["copies_consistent"])
         self.assertTrue(metadata["protective_mbr_valid"])
+        self.assertTrue(metadata["protective_mbr_size_matches_disk"])
+        self.assertFalse(metadata["protective_mbr_size_saturated"])
         self.assertEqual(metadata["usable_start_bytes"], self.FIRST_USABLE_LBA * self.SECTOR)
         self.assertEqual(metadata["usable_end_bytes"], (self.LAST_USABLE_LBA + 1) * self.SECTOR)
         self.assertEqual(len(parsed["partitions"]), 1)
@@ -180,6 +182,19 @@ class GPTParserTests(unittest.TestCase):
         parsed = parse_gpt(disk, self.SECTOR, len(disk.data), _guid_name)
         self.assertFalse(parsed["metadata"]["protective_mbr_valid"])
         self.assertFalse(parsed["metadata"]["geometry_verified"])
+        self.assertEqual(len(parsed["partitions"]), 1)
+
+    def test_saturated_protective_mbr_size_is_accepted_with_warning(self):
+        disk = self.make_disk()
+        struct.pack_into("<I", disk.data, 446 + 12, 0xFFFFFFFF)
+        parsed = parse_gpt(disk, self.SECTOR, len(disk.data), _guid_name)
+        metadata = parsed["metadata"]
+        self.assertTrue(metadata["protective_mbr_valid"])
+        self.assertFalse(metadata["protective_mbr_size_matches_disk"])
+        self.assertTrue(metadata["protective_mbr_size_saturated"])
+        self.assertTrue(metadata["geometry_verified"])
+        self.assertEqual(parsed["style"], "GPT")
+        self.assertTrue(any("0xFFFFFFFF" in warning for warning in metadata["warnings"]))
         self.assertEqual(len(parsed["partitions"]), 1)
 
     def test_invalid_protective_mbr_length_blocks_write_verification(self):
