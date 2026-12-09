@@ -27,6 +27,7 @@ OPEN_EXISTING = 3
 ERROR_HANDLE_EOF = 38
 ERROR_NO_MORE_FILES = 18
 NTFS_ROOT_FILE_REFERENCE = "0000000000000005"
+NTFS_MFT_RECORD_NUMBER_MASK = (1 << 48) - 1
 DEFAULT_ENUM_BUFFER_SIZE = 1024 * 1024
 DEFAULT_BATCH_SIZE = 4096
 DEFAULT_DIRECTORY_LIMIT = 5000
@@ -251,6 +252,7 @@ class NTFSIndex:
             self.close()
             raise ValueError("NTFS 索引对应的卷路径与当前卷不一致")
         self.volume_serial = metadata.get("volume_serial", "")
+        self.root_frn = metadata.get("root_frn", NTFS_ROOT_FILE_REFERENCE)
         self.record_count = int(metadata.get("record_count", "0"))
         self.fts_enabled = metadata.get("fts_enabled", "0") == "1"
 
@@ -273,7 +275,7 @@ class NTFSIndex:
         relative = os.path.relpath(target, self.root_path)
         if relative in ("", "."):
             return NTFS_ROOT_FILE_REFERENCE
-        current = NTFS_ROOT_FILE_REFERENCE
+        current = self.root_frn
         for component in relative.split(os.sep):
             row = self._connection.execute(
                 "SELECT frn FROM entries "
@@ -383,7 +385,7 @@ class NTFSIndex:
         truncated = len(rows) > max_results
         rows = rows[:max_results]
 
-        parent_cache: dict[str, str] = {NTFS_ROOT_FILE_REFERENCE: self.root_path}
+        parent_cache: dict[str, str] = {self.root_frn: self.root_path}
 
         def path_for_parent(parent_frn: str) -> str:
             cached = parent_cache.get(parent_frn)
@@ -393,7 +395,7 @@ class NTFSIndex:
             current = parent_frn
             seen: set[str] = set()
             for _ in range(128):
-                if current == NTFS_ROOT_FILE_REFERENCE:
+                if current == self.root_frn:
                     break
                 if current in seen:
                     break
@@ -483,6 +485,7 @@ def build_ntfs_index(
     kernel32 = None
     handle = None
     record_count = 0
+    root_frn = ""
     batch: list[tuple[Any, ...]] = []
     cancelled = False
     try:
@@ -538,6 +541,17 @@ def build_ntfs_index(
                 continue
 
             for record in records:
+                # NTFS FRNs include a sequence number in the upper 16 bits.
+                # Discover the exact root FRN from a record parent, rather than
+                # assuming that the root's full reference number is simply 5.
+                parent_number = int(record["parent_frn"], 16) & NTFS_MFT_RECORD_NUMBER_MASK
+                file_number = int(record["frn"], 16) & NTFS_MFT_RECORD_NUMBER_MASK
+                if parent_number == 5:
+                    root_frn = record["parent_frn"]
+                elif file_number == 5:
+                    root_frn = record["frn"]
+                if record["frn"] == record["parent_frn"]:
+                    continue
                 # FILE_DELETE records are no longer live names in the MFT view.
                 if record["reason"] & 0x00000200:
                     continue
@@ -602,6 +616,7 @@ def build_ntfs_index(
             "state": "ready",
             "root_path": os.path.abspath(root_path),
             "volume_serial": serial,
+            "root_frn": root_frn or NTFS_ROOT_FILE_REFERENCE,
             "record_count": str(record_count),
             "indexed_at": str(time.time()),
             "fts_enabled": "1" if fts_enabled else "0",
@@ -613,8 +628,6 @@ def build_ntfs_index(
         connection = None
         kernel32.CloseHandle(handle)
         handle = None
-        if os.path.exists(destination):
-            os.remove(destination)
         os.replace(temporary, destination)
         elapsed = time.monotonic() - started
         return {
