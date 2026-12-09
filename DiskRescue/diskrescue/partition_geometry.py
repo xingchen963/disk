@@ -268,6 +268,8 @@ def identify_disk_extent(
         if isinstance(extent, dict):
             start_value = extent.get("start_bytes", extent.get("Offset"))
             size_value = extent.get("size_bytes", extent.get("Size"))
+        elif isinstance(extent, (tuple, list)) and len(extent) >= 3:
+            start_value, size_value = extent[0], extent[2]
         elif isinstance(extent, (tuple, list)) and len(extent) >= 2:
             start_value, size_value = extent[0], extent[1]
         else:
