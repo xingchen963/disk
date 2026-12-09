@@ -10,9 +10,13 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSplitter,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -21,6 +25,188 @@ from PySide6.QtWidgets import (
 
 from ..main_window import PartitionMap, human_bytes
 from .status import format_partition_validation
+from .models import (
+    DiskIdentity, FreeExtent, Partition, PartitionLayout, PartitionRole,
+    PartitionTableType,
+)
+from .operations import OperationQueue, plan_create
+from .validator import validate_layout
+
+
+def build_planning_layout(device, raw_layout: dict) -> PartitionLayout:
+    """Convert a verified Windows layout into the byte-based planning model.
+
+    This adapter is intentionally conservative. Missing geometry stays
+    unverified, malformed extents are rejected, and no write-capable backend
+    is called here.
+    """
+    raw_layout = raw_layout or {}
+    metadata = raw_layout.get("partition_table_metadata") or {}
+    if not isinstance(metadata, dict):
+        metadata = {}
+
+    disk_size = int(raw_layout.get("disk_size") or getattr(device, "capacity_bytes", 0) or 0)
+    logical_sector = int(raw_layout.get("logical_sector_size") or getattr(device, "logical_sector_size", 0) or 512)
+    physical_sector = int(raw_layout.get("physical_sector_size") or getattr(device, "physical_sector_size", 0) or logical_sector)
+    if disk_size <= 0:
+        raise ValueError("Windows 未提供有效磁盘容量，不能建立操作预览模型。")
+    if logical_sector <= 0:
+        raise ValueError("逻辑扇区大小无效，不能建立操作预览模型。")
+    if physical_sector < logical_sector or physical_sector % logical_sector:
+        physical_sector = logical_sector
+    if disk_size % logical_sector:
+        raise ValueError("磁盘容量不是逻辑扇区大小的整数倍，操作预览已禁用。")
+
+    disk_number = getattr(device, "windows_disk_number", None)
+    device_path = (
+        f"\\\\.\\PhysicalDrive{int(disk_number)}"
+        if disk_number is not None
+        else str(getattr(device, "name", "") or "").strip()
+    )
+    if not device_path:
+        raise ValueError("缺少可验证的物理磁盘身份。")
+
+    table_name = str(
+        raw_layout.get("partition_table_style")
+        or raw_layout.get("partition_style")
+        or getattr(device, "partition_style", "")
+        or ""
+    ).strip().casefold()
+    if table_name.startswith("gpt"):
+        table_type = PartitionTableType.GPT
+    elif table_name.startswith("mbr"):
+        table_type = PartitionTableType.MBR
+    elif "apm" in table_name or "apple partition" in table_name:
+        table_type = PartitionTableType.APM
+    elif "bsd" in table_name or "disklabel" in table_name:
+        table_type = PartitionTableType.BSD_DISKLABEL
+    elif "vtoc" in table_name or "solaris" in table_name:
+        table_type = PartitionTableType.SOLARIS_VTOC
+    else:
+        table_type = PartitionTableType.UNKNOWN
+
+    serial = (
+        getattr(device, "windows_serial", "")
+        or getattr(device, "smart_serial", "")
+        or getattr(device, "serial", "")
+        or raw_layout.get("serial_number")
+        or ""
+    )
+    disk = DiskIdentity(
+        device_path=device_path,
+        model=str(getattr(device, "model", "") or getattr(device, "name", "") or ""),
+        serial=str(serial),
+        size_bytes=disk_size,
+        logical_sector_size=logical_sector,
+        physical_sector_size=physical_sector,
+        bus_type=str(raw_layout.get("bus_type") or getattr(device, "bus_type", "") or ""),
+        platform="windows",
+    )
+
+    usable_start = raw_layout.get("usable_start_bytes")
+    if usable_start is None:
+        usable_start = metadata.get("usable_start_bytes", 0)
+    usable_end = raw_layout.get("usable_end_bytes")
+    if usable_end is None:
+        usable_end = metadata.get("usable_end_bytes", disk_size)
+
+    metadata_rows = raw_layout.get("metadata_extents")
+    if metadata_rows is None:
+        metadata_rows = metadata.get("metadata_extents", [])
+    metadata_extents = []
+    for extent in metadata_rows or []:
+        if not isinstance(extent, dict):
+            raise ValueError("分区表元数据范围格式无效，操作预览已禁用。")
+        start = int(extent.get("start_bytes", -1))
+        size = int(extent.get("size_bytes", -1))
+        metadata_extents.append(FreeExtent(start, size))
+
+    partitions = []
+    for index, row in enumerate(raw_layout.get("partitions") or [], start=1):
+        if not isinstance(row, dict):
+            continue
+        # The planning model represents top-level partition extents. Container
+        # rows and parser-only uncertain candidates must never become targets.
+        if row.get("IsContainer") or row.get("IsUnverifiedCandidate") or row.get("IsNestedPartition"):
+            continue
+        number = int(row.get("PartitionNumber") or row.get("PartitionDisplayNumber") or index)
+        start = int(row.get("Offset") or 0)
+        size = int(row.get("Size") or 0)
+        if size <= 0:
+            continue
+
+        type_guid = str(row.get("PartitionTypeGuid") or row.get("GptType") or "").strip().upper()
+        type_name = str(row.get("PartitionTypeName") or "").casefold()
+        if type_guid == "C12A7328-F81F-11D2-BA4B-00A0C93EC93B" or "efi system" in type_name:
+            role = PartitionRole.EFI_SYSTEM
+        elif type_guid == "E3C9E316-0B5C-4DB8-817D-F92DF00215AE" or "microsoft reserved" in type_name:
+            role = PartitionRole.MICROSOFT_RESERVED
+        elif type_guid == "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC" or "recovery" in type_name:
+            role = PartitionRole.RECOVERY
+        elif "swap" in type_name:
+            role = PartitionRole.SWAP
+        elif "lvm" in type_name:
+            role = PartitionRole.LVM
+        elif "raid" in type_name:
+            role = PartitionRole.RAID
+        else:
+            role = PartitionRole.DATA
+
+        flags = []
+        for key, flag in (
+            ("IsBoot", "boot"), ("IsSystem", "system"), ("IsHidden", "hidden"),
+            ("IsReadOnly", "read_only"), ("IsOffline", "offline"),
+        ):
+            if row.get(key):
+                flags.append(flag)
+
+        drive = str(row.get("DriveLetter") or "").strip().rstrip(":")
+        access_paths = row.get("AccessPaths") or []
+        if isinstance(access_paths, str):
+            access_paths = [access_paths]
+        mount_points = tuple(
+            [f"{drive}:\\" ] if drive else []
+        ) + tuple(str(path) for path in access_paths if str(path).strip())
+        attributes = {
+            "is_boot": bool(row.get("IsBoot")),
+            "is_system": bool(row.get("IsSystem")),
+            "is_efi": role is PartitionRole.EFI_SYSTEM,
+            "is_recovery": role is PartitionRole.RECOVERY,
+            "is_microsoft_reserved": role is PartitionRole.MICROSOFT_RESERVED,
+            "is_mounted": bool(mount_points),
+        }
+        partitions.append(Partition(
+            number=number,
+            start_bytes=start,
+            size_bytes=size,
+            table_type=table_type,
+            role=role,
+            type_id=type_guid or str(row.get("MbrType") or ""),
+            unique_id=str(row.get("PartitionUniqueGuid") or row.get("UniqueId") or row.get("Guid") or ""),
+            name=str(row.get("PartitionName") or row.get("FileSystemLabel") or ""),
+            filesystem=str(row.get("DetectedFileSystem") or row.get("FileSystem") or ""),
+            filesystem_label=str(row.get("FileSystemLabel") or ""),
+            mount_points=mount_points,
+            flags=tuple(flags),
+            attributes=attributes,
+        ))
+
+    return PartitionLayout(
+        disk=disk,
+        table_type=table_type,
+        partitions=partitions,
+        warnings=list(raw_layout.get("partition_warnings") or metadata.get("warnings") or []),
+        source=str(raw_layout.get("partition_table_source") or "windows/raw"),
+        usable_start_bytes=int(usable_start),
+        usable_end_bytes=int(usable_end),
+        metadata_extents=metadata_extents,
+        geometry_verified=raw_layout.get("geometry_verified") is True or metadata.get("geometry_verified") is True,
+        max_partition_entries=(
+            int(metadata.get("entry_count"))
+            if metadata.get("entry_count") is not None
+            else None
+        ),
+    )
 
 
 class PartitionManagerPage(QWidget):
@@ -28,12 +214,16 @@ class PartitionManagerPage(QWidget):
 
     return_requested = Signal()
     disk_selected = Signal(int)
+    operation_availability_changed = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._devices = []
         self._current_disk_index = None
         self._layout = {}
+        self._planning_layout = None
+        self._planning_error = ""
+        self._operation_queue = OperationQueue()
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 7, 8, 7)
@@ -138,6 +328,8 @@ class PartitionManagerPage(QWidget):
                 f"{description}\\n当前不可用：{unavailable_reasons[label]}"
             )
             self.operation_buttons[label] = button
+            if label == "建新分区":
+                button.clicked.connect(self._plan_create_partition)
             row.addWidget(button)
         row.addStretch(1)
         root.addLayout(row)
@@ -208,16 +400,283 @@ class PartitionManagerPage(QWidget):
         self.details.setColumnWidth(0, 220)
         detail_layout.addWidget(self.details, 1)
 
+        self.inspection_tabs = QTabWidget()
+        self.inspection_tabs.addTab(detail_panel, "分区属性")
+
+        queue_panel = QWidget()
+        queue_layout = QVBoxLayout(queue_panel)
+        queue_layout.setContentsMargins(0, 0, 0, 0)
+        queue_layout.setSpacing(5)
+        self.operation_queue_summary = QLabel(
+            "队列为空。可在分区几何已验证的 GPT 磁盘上生成只读操作方案。"
+        )
+        self.operation_queue_summary.setObjectName("subtleText")
+        self.operation_queue_summary.setWordWrap(True)
+        queue_layout.addWidget(self.operation_queue_summary)
+
+        self.operation_queue_table = QTableWidget(0, 4)
+        self.operation_queue_table.setHorizontalHeaderLabels(
+            ["序号", "操作", "目标范围", "状态"]
+        )
+        self.operation_queue_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self.operation_queue_table.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self.operation_queue_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+        )
+        self.operation_queue_table.horizontalHeader().setStretchLastSection(True)
+        self.operation_queue_table.setColumnWidth(0, 55)
+        self.operation_queue_table.setColumnWidth(1, 130)
+        self.operation_queue_table.setColumnWidth(2, 260)
+        self.operation_queue_table.currentCellChanged.connect(
+            self._show_queued_operation
+        )
+        queue_layout.addWidget(self.operation_queue_table, 1)
+
+        queue_actions = QHBoxLayout()
+        self.remove_queued_operation_button = QPushButton("移除选中方案")
+        self.remove_queued_operation_button.clicked.connect(
+            self._remove_queued_operation
+        )
+        self.clear_operation_queue_button = QPushButton("清空队列")
+        self.clear_operation_queue_button.clicked.connect(
+            self._clear_operation_queue
+        )
+        queue_actions.addWidget(self.remove_queued_operation_button)
+        queue_actions.addWidget(self.clear_operation_queue_button)
+        queue_actions.addStretch(1)
+        queue_layout.addLayout(queue_actions)
+
+        self.operation_preview = QPlainTextEdit()
+        self.operation_preview.setReadOnly(True)
+        self.operation_preview.setPlaceholderText("选择队列方案查看操作范围、警告和布局指纹。")
+        self.operation_preview.setMinimumHeight(120)
+        queue_layout.addWidget(self.operation_preview)
+        self.inspection_tabs.addTab(queue_panel, "操作队列 / 预览")
+
         self.main_splitter.addWidget(partition_panel)
-        self.main_splitter.addWidget(detail_panel)
+        self.main_splitter.addWidget(self.inspection_tabs)
         self.main_splitter.setStretchFactor(0, 3)
         self.main_splitter.setStretchFactor(1, 2)
         self.main_splitter.setSizes([420, 250])
         root.addWidget(self.main_splitter, 1)
 
+        self._refresh_operation_queue()
+        self._update_operation_availability()
+
         self.operation_status = QLabel("分区操作功能将按开发阶段逐项开放")
         self.operation_status.setObjectName("subtleText")
         root.addWidget(self.operation_status)
+
+    def trigger_operation(self, label: str):
+        """Entry point shared by the workspace button and Partition menu."""
+        if label == "建新分区":
+            self._plan_create_partition()
+        else:
+            self.operation_status.setText(
+                f"{label}：当前阶段仅开放经过验证的只读方案预览，尚未接入此操作的规划器。"
+            )
+
+    def _update_operation_availability(self):
+        enabled = False
+        reason = "当前仅允许对几何已验证的 GPT 磁盘生成新建分区方案。"
+        model = self._planning_layout
+        if model is not None:
+            if model.table_type is not PartitionTableType.GPT:
+                reason = "当前规划器第一批仅支持 GPT 新建分区方案。"
+            elif not model.geometry_verified:
+                reason = "分区表几何尚未验证；为安全起见，禁止生成分区方案。"
+            else:
+                errors = validate_layout(model)
+                if errors:
+                    reason = "布局校验未通过：" + "；".join(errors[:3])
+                elif model.max_partition_entries is None:
+                    reason = "GPT 分区项容量未读取；不能确认是否仍有可用表项。"
+                elif len(model.partitions) >= model.max_partition_entries:
+                    reason = "GPT 分区项数组已满。"
+                else:
+                    try:
+                        available = any(
+                            extent.size_bytes >= model.disk.logical_sector_size
+                            for extent in model.free_extents()
+                        )
+                    except (TypeError, ValueError) as exc:
+                        reason = f"无法计算安全可用空间：{exc}"
+                    else:
+                        enabled = available
+                        reason = (
+                            "仅生成 GPT 新建分区预览方案；加入队列不会写入磁盘。"
+                            if enabled else "没有可用的连续未分配空间。"
+                        )
+
+        button = self.operation_buttons.get("建新分区")
+        if button is not None:
+            button.setEnabled(enabled)
+            button.setToolTip(reason)
+        self.operation_availability_changed.emit({"建新分区": enabled})
+
+    def _plan_create_partition(self):
+        model = self._planning_layout
+        if model is None:
+            self.operation_status.setText(
+                self._planning_error or "当前磁盘没有可用的分区规划模型。"
+            )
+            return
+        self._update_operation_availability()
+        button = self.operation_buttons.get("建新分区")
+        if button is not None and not button.isEnabled():
+            self.operation_status.setText(button.toolTip())
+            return
+
+        gib = 1024 ** 3
+        max_gib = max(model.disk.size_bytes / gib, 0.001)
+        default_gib = min(100.0, max_gib)
+        value, accepted = QInputDialog.getDouble(
+            self,
+            "新建分区方案",
+            "新分区容量（GiB）：",
+            default_gib,
+            0.001,
+            max_gib,
+            3,
+        )
+        if not accepted:
+            return
+
+        size_bytes = int(value * gib)
+        sector = model.disk.logical_sector_size
+        size_bytes -= size_bytes % sector
+        if size_bytes < sector:
+            self.operation_status.setText("分区容量小于一个逻辑扇区，无法生成方案。")
+            return
+
+        result = plan_create(
+            model,
+            size_bytes,
+            role=PartitionRole.DATA,
+            name="新建分区",
+        )
+        if not result.valid:
+            message = "无法生成新建分区方案：" + "；".join(result.errors)
+            self.operation_status.setText(message)
+            self.operation_preview.setPlainText(message)
+            return
+
+        try:
+            self._operation_queue.add(result)
+        except ValueError as exc:
+            message = f"方案未加入队列：{exc}"
+            self.operation_status.setText(message)
+            self.operation_preview.setPlainText(message)
+            return
+
+        self._refresh_operation_queue(select_row=len(self._operation_queue) - 1)
+        self.operation_status.setText(
+            "新建分区方案已加入队列。当前仅预览，不会写入磁盘；"
+            "执行功能须等待安全事务与写入后端完成验收。"
+        )
+
+    def _refresh_operation_queue(self, select_row=None):
+        table = getattr(self, "operation_queue_table", None)
+        summary = getattr(self, "operation_queue_summary", None)
+        if table is None or summary is None:
+            return
+
+        table.blockSignals(True)
+        table.setRowCount(len(self._operation_queue))
+        model = self._planning_layout
+        sector = model.disk.logical_sector_size if model else 512
+        for index, operation in enumerate(self._operation_queue.operations):
+            start = operation.target_start_bytes
+            size = operation.target_size_bytes
+            if start is None or size is None:
+                target = "未限定单一范围"
+            else:
+                first_lba = start // sector
+                end_lba = (start + size) // sector
+                target = (
+                    f"LBA {first_lba:,}–{end_lba:,}（结束位置不包含在范围内）"
+                    f" · {human_bytes(size)}"
+                )
+            values = [
+                str(index + 1),
+                operation.operation.value,
+                target,
+                "仅方案 · 未执行",
+            ]
+            for column, value in enumerate(values):
+                cell = QTableWidgetItem(value)
+                cell.setData(Qt.ItemDataRole.UserRole, index)
+                table.setItem(index, column, cell)
+            table.setRowHeight(index, 28)
+        table.blockSignals(False)
+
+        count = len(self._operation_queue)
+        summary.setText(
+            f"{count} 个待确认方案。此队列仅保存操作预览，不执行磁盘写入。"
+            if count else
+            "队列为空。可在分区几何已验证的 GPT 磁盘上生成只读操作方案。"
+        )
+        if count:
+            row = len(self._operation_queue) - 1 if select_row is None else select_row
+            row = max(0, min(int(row), count - 1))
+            table.selectRow(row)
+            self._show_queued_operation(row, 0, -1, -1)
+        else:
+            self.operation_preview.clear()
+            self.remove_queued_operation_button.setEnabled(False)
+            self.clear_operation_queue_button.setEnabled(False)
+        if count:
+            self.remove_queued_operation_button.setEnabled(True)
+            self.clear_operation_queue_button.setEnabled(True)
+
+    def _show_queued_operation(self, row, column, previous_row, previous_column):
+        if row < 0 or row >= len(self._operation_queue):
+            return
+        operation = self._operation_queue.operations[row]
+        model = self._planning_layout
+        sector = model.disk.logical_sector_size if model else 512
+        lines = [
+            "操作预览（不会写入磁盘）",
+            f"操作类型：{operation.operation.value}",
+            f"说明：{operation.description}",
+            f"目标磁盘：{operation.disk_path}",
+            f"来源分区：{', '.join(str(n) for n in operation.source_partition_numbers) or '无'}",
+        ]
+        if operation.target_start_bytes is not None:
+            lines.append(f"目标起始偏移：{operation.target_start_bytes:,} 字节")
+            lines.append(f"目标起始 LBA：{operation.target_start_bytes // sector:,}")
+        if operation.target_size_bytes is not None:
+            lines.append(f"目标容量：{human_bytes(operation.target_size_bytes)} ({operation.target_size_bytes:,} 字节)")
+        if operation.warnings:
+            lines.append("")
+            lines.append("注意事项：")
+            lines.extend(f"• {warning}" for warning in operation.warnings)
+        fingerprint = operation.metadata.get("expected_layout_fingerprint")
+        if fingerprint:
+            lines.extend(["", f"布局指纹：{fingerprint}"])
+        lines.extend([
+            "",
+            "执行状态：未执行",
+            "当前版本没有分区表写入事务；该方案仅用于检查目标范围和风险提示。",
+        ])
+        self.operation_preview.setPlainText("\n".join(lines))
+
+    def _remove_queued_operation(self):
+        row = self.operation_queue_table.currentRow()
+        if row < 0 or row >= len(self._operation_queue):
+            return
+        self._operation_queue.remove(row)
+        self._refresh_operation_queue(select_row=min(row, len(self._operation_queue) - 1) if self._operation_queue else None)
+        self.operation_status.setText("已从操作队列移除所选方案；没有执行磁盘写入。")
+
+    def _clear_operation_queue(self):
+        self._operation_queue.clear()
+        self._refresh_operation_queue()
+        self.operation_status.setText("操作队列已清空；没有执行磁盘写入。")
 
     def _set_device_identity(self, device):
         if device is None:
@@ -305,7 +764,12 @@ class PartitionManagerPage(QWidget):
             self.disk_selected.emit(disk_index)
 
     def set_loading(self, disk_index, device):
+        if self._current_disk_index != disk_index:
+            self._clear_operation_queue()
         self._current_disk_index = disk_index
+        self._planning_layout = None
+        self._planning_error = "正在读取并验证当前磁盘的分区布局。"
+        self._update_operation_availability()
         self._layout = {}
         self._set_device_identity(device)
         self.disk_summary.setText(
@@ -318,8 +782,12 @@ class PartitionManagerPage(QWidget):
         self.operation_status.setText("正在读取原始分区表并校验几何结构……")
 
     def set_disk_data(self, disk_index, device, layout):
+        if self._current_disk_index != disk_index:
+            self._clear_operation_queue()
         self._current_disk_index = disk_index
         self._layout = layout or {}
+        self._planning_layout = None
+        self._planning_error = ""
         if device is None:
             self.clear_disk()
             return
@@ -397,9 +865,14 @@ class PartitionManagerPage(QWidget):
         else:
             self.detail_hint.setText("当前没有可显示的分区详情")
         validation_status = format_partition_validation(self._layout)
+        try:
+            self._planning_layout = build_planning_layout(device, self._layout)
+        except (TypeError, ValueError, KeyError) as exc:
+            self._planning_error = f"无法建立操作规划模型：{exc}"
+        self._update_operation_availability()
         self.operation_status.setText(
             f"{validation_status}\n"
-            "当前仅显示读取结果；所有分区写入操作仍处于禁用状态"
+            "当前仅开放经验证 GPT 磁盘的新建分区方案预览；不会写入磁盘。"
         )
 
     def _show_partition_details(self, row, column, previous_row, previous_column):
@@ -452,7 +925,11 @@ class PartitionManagerPage(QWidget):
         )
 
     def clear_disk(self):
+        self._clear_operation_queue()
         self._current_disk_index = None
+        self._planning_layout = None
+        self._planning_error = ""
+        self._update_operation_availability()
         self._layout = {}
         self.disk_summary.setText("请选择一块磁盘")
         self._set_device_identity(None)
