@@ -778,6 +778,9 @@ class MainWindow(QMainWindow):
         self.partition_manager_page.disk_selected.connect(
             self._on_partition_manager_disk_selected
         )
+        self.partition_manager_page.operation_availability_changed.connect(
+            self._sync_partition_menu_actions
+        )
 
         for label, description, unavailable_reason in (
             self.partition_manager_page.partition_menu_operations
@@ -786,6 +789,10 @@ class MainWindow(QMainWindow):
             action.setEnabled(False)
             action.setToolTip(
                 f"{description}\\n当前不可用：{unavailable_reason}"
+            )
+            action.triggered.connect(
+                lambda checked=False, operation_label=label:
+                    self.partition_manager_page.trigger_operation(operation_label)
             )
             self.partition_menu_actions[label] = action
 
@@ -821,6 +828,11 @@ class MainWindow(QMainWindow):
 
     def _on_partition_manager_disk_selected(self, index):
         self.selection_changed(int(index))
+
+    def _sync_partition_menu_actions(self, availability):
+        states = availability if isinstance(availability, dict) else {}
+        for label, action in self.partition_menu_actions.items():
+            action.setEnabled(bool(states.get(label, False)))
 
     def _build_partition_tab(self):
         page = QWidget()
