@@ -11,7 +11,7 @@ from .smartctl import Device, discover_devices, read_smart, summarize
 from .disk_layout import get_disk_layout
 from .partition.status import format_partition_validation
 from .hfsplus import inspect_hfsplus_partition, is_hfsplus_partition_candidate
-from .partition_geometry import calculate_partition_segment_widths
+from .partition_geometry import calculate_partition_segment_positions
 
 
 def human_bytes(value):
@@ -226,16 +226,15 @@ class PartitionMap(QWidget):
             painter.drawRect(bar)
             return
 
-        x = bar.left()
-        segment_widths = calculate_partition_segment_widths(
-            self.parts,
-            self.total,
-            bar.width(),
-            min_visible_pixels=30,
+        segment_positions = calculate_partition_segment_positions(
+            self.parts, self.total, bar.width()
         )
-        for index, (part, seg_w) in enumerate(zip(self.parts, segment_widths)):
+        for index, (part, (offset_pixels, seg_w)) in enumerate(
+            zip(self.parts, segment_positions)
+        ):
             if seg_w <= 0:
                 continue
+            x = bar.left() + offset_pixels
 
             used = part.get("SizeUsed")
             free = part.get("SizeRemaining")
@@ -309,10 +308,6 @@ class PartitionMap(QWidget):
                         capacity_text,
                     )
                 painter.setPen(Qt.PenStyle.NoPen)
-
-            x += seg_w
-            if x > bar.right():
-                break
 
         painter.setPen(QPen(QColor("#a9b7c7"), 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
