@@ -1859,6 +1859,7 @@ class MainWindow(QMainWindow):
             "start_bytes": start,
             "size_bytes": size,
         })
+        self._reset_file_browser("当前选择的是未分配空间，没有文件系统或目录可浏览。")
         rows = [
             ("空间类型", "未分配空间" if creatable else "微小对齐间隙"),
             ("所属磁盘", f"磁盘 {(self.current_layout or {}).get('disk_number', '?')}"),
