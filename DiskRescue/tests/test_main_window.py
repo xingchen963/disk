@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPalette
 from PySide6.QtWidgets import QApplication, QLabel, QTreeWidgetItem
 
@@ -262,6 +262,76 @@ class MainWindowConstructionTests(unittest.TestCase):
             ),
             [(0, 100, 100), (700, 1000, 300)],
         )
+
+
+    def test_partition_map_hit_testing_selects_partitions_and_verified_free_extents(self):
+        partition_map = PartitionMap()
+        try:
+            partition_map.resize(1000, 60)
+            partition_map.set_data(
+                [
+                    {"Offset": 100, "Size": 200},
+                    {"Offset": 600, "Size": 200},
+                ],
+                1000,
+                free_extents=[(300, 300, 300)],
+                geometry_verified=True,
+                partition_indices=[7, 8],
+            )
+
+            partition_target = partition_map._segment_at_position(QPoint(200, 30))
+            self.assertEqual(partition_target["kind"], "partition")
+            self.assertEqual(partition_target["index"], 7)
+
+            free_target = partition_map._segment_at_position(QPoint(500, 30))
+            self.assertEqual(free_target["kind"], "free_extent")
+            self.assertEqual(free_target["start_bytes"], 300)
+            self.assertEqual(free_target["size_bytes"], 300)
+        finally:
+            partition_map.close()
+
+    def test_unverified_gray_gap_is_not_selectable_as_free_space(self):
+        partition_map = PartitionMap()
+        try:
+            partition_map.resize(1000, 60)
+            partition_map.set_data(
+                [{"Offset": 100, "Size": 200}],
+                1000,
+                free_extents=[(300, 900, 600)],
+                geometry_verified=False,
+            )
+            target = partition_map._segment_at_position(QPoint(600, 30))
+            self.assertEqual(target["kind"], "unknown")
+        finally:
+            partition_map.close()
+
+    def test_map_context_menu_requests_creation_for_the_clicked_extent_only(self):
+        from PySide6.QtWidgets import QMenu
+
+        partition_map = PartitionMap()
+        requested = []
+        try:
+            target = {
+                "kind": "free_extent",
+                "index": 1,
+                "start_bytes": 4096,
+                "size_bytes": 8 * 1024 * 1024,
+                "offset_bytes": 8192,
+            }
+            partition_map.new_partition_requested.connect(requested.append)
+            with patch.object(
+                QMenu,
+                "exec",
+                autospec=True,
+                side_effect=lambda menu, *args: menu.actions()[0].trigger(),
+            ):
+                partition_map._show_segment_context_menu(target, QPoint(10, 10))
+            self.assertEqual(len(requested), 1)
+            self.assertEqual(requested[0]["start_bytes"], 4096)
+            self.assertEqual(requested[0]["size_bytes"], 8 * 1024 * 1024)
+        finally:
+            partition_map.close()
+
 
     def test_partition_map_only_divides_between_partitions(self):
         partition_map = PartitionMap()
