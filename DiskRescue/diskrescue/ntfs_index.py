@@ -789,7 +789,7 @@ def synchronize_ntfs_index(
             return {
                 "ok": True, "needs_rebuild": False, "supported": False,
                 "changed": False,
-                "warning": "该卷在建立索引时没有可用的 USN Journal；当前使用快照，文件变化后请手动重建。",
+                "warning": metadata.get("journal_warning") or "该卷在建立索引时没有可用的 USN Journal；当前使用快照，文件变化后请手动重建。",
             }
 
         kernel32, handle = _open_volume_read_only(root_path)
@@ -1077,6 +1077,7 @@ def build_ntfs_index(
             "index_format": "2",
             "journal_available": "1" if journal_at_start is not None else "0",
             "journal_id": str(journal_at_start["journal_id"]) if journal_at_start is not None else "0",
+            "journal_warning": journal_warning,
             "last_usn": str(journal_last_usn if journal_at_start is not None else 0),
             "journal_first_usn": str(journal_final["first_usn"]) if journal_final is not None else "0",
             "journal_next_usn": str(journal_final["next_usn"]) if journal_final is not None else "0",
