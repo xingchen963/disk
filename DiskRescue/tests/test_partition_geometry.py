@@ -120,7 +120,7 @@ class PartitionSegmentWidthTests(unittest.TestCase):
             {"Offset": 100, "Size": 200},
             {"Offset": 600, "Size": 200},
         ]
-        free = [(300, 300, 300)]
+        free = [(300, 600, 300)]
         self.assertEqual(
             identify_disk_extent(parts, free, 150),
             {
