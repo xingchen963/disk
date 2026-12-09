@@ -424,9 +424,12 @@ class PartitionManagerPage(QWidget):
                 if part.get("IsNestedPartition")
                 else "包含子分区的容器" if part.get("IsContainer")
                 else "MBR 逻辑分区" if part.get("IsLogical")
-                else "MBR 主分区" if "MBR" in str(
+                else "GPT 分区" if str(
                     part.get("PartitionTableStyle") or self._layout.get("partition_table_style") or ""
-                ).upper()
+                ).strip().upper().startswith("GPT")
+                else "MBR 主分区" if str(
+                    part.get("PartitionTableStyle") or self._layout.get("partition_table_style") or ""
+                ).strip().upper().startswith("MBR")
                 else "顶层分区",
             ),
             ("文件系统", part.get("DetectedFileSystem") or part.get("FileSystem") or "未知 / 未挂载"),
