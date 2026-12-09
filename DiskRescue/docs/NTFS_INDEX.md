@@ -15,7 +15,7 @@ DiskRescue now has an isolated NTFS index core in `diskrescue/ntfs_index.py`.
 
 ## UI integration
 
-The Windows file browser can use the local index for directory listing and name searches. The first NTFS search performs a full MFT enumeration; later queries use the local SQLite index. The file browser also exposes an explicit **Build / Rebuild NTFS Index** action.
+The Windows file browser can use the local index for directory listing and name searches. The first NTFS search performs a full MFT enumeration; later queries use the local SQLite index. Once a snapshot exists, typing in the search box triggers a 220 ms debounced indexed search (Enter and the Search button remain available). The file browser also exposes an explicit **Build / Rebuild NTFS Index** action.
 
 The SQLite file is stored on the Windows system volume, not on the volume being indexed.
 
