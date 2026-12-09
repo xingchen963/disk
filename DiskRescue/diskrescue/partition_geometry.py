@@ -163,8 +163,9 @@ def calculate_unallocated_segments(
             return
         if size <= 0:
             return
+        raw_end = start + size
         start = max(0, min(start, total))
-        end = max(0, min(start + size, total))
+        end = max(0, min(raw_end, total))
         if end > start:
             occupied.append((start, end))
 
