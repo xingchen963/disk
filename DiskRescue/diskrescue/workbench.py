@@ -842,6 +842,7 @@ class MainWindow(QMainWindow):
             "首次扫描 MFT 并把索引保存在 Windows 系统盘；后续搜索和目录浏览优先使用本地索引"
         )
         self.file_index_button.clicked.connect(self._rebuild_ntfs_index)
+        self.file_index_button.setEnabled(False)
         self.file_search_clear_button = QPushButton("清除搜索")
         self.file_search_clear_button.clicked.connect(self._clear_file_search)
         search_row.addWidget(self.file_search_edit, 1)
