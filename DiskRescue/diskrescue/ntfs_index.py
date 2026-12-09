@@ -1011,6 +1011,7 @@ def build_ntfs_index(
                 "is_dir=excluded.is_dir, is_reparse=excluded.is_reparse",
                 batch,
             )
+        connection.commit()
         # MFT enumeration is not atomic. Replay all Journal changes since
         # the initial NextUsn before publishing the snapshot, so creates,
         # deletes and renames that raced the scan are not silently lost.
