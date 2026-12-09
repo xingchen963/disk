@@ -171,6 +171,22 @@ class PartitionManagerCoreTests(unittest.TestCase):
         self.assertNotEqual(before, changed.layout_fingerprint)
         self.assertEqual(before, self.layout.layout_fingerprint)
 
+    def test_layout_fingerprint_changes_when_table_entry_capacity_changes(self):
+        before = self.layout.layout_fingerprint
+        changed = self.make_layout(partitions=self.layout.partitions)
+        changed.max_partition_entries = 64
+        self.assertNotEqual(before, changed.layout_fingerprint)
+
+    def test_layout_fingerprint_changes_when_mount_state_changes(self):
+        before = self.layout.layout_fingerprint
+        changed = self.make_layout(partitions=[
+            Partition(1, MIB, 2*MIB, PartitionTableType.GPT, PartitionRole.DATA,
+                      filesystem="NTFS", mount_points=("F:\\",)),
+            Partition(2, 3*MIB, 2*MIB, PartitionTableType.GPT, PartitionRole.DATA,
+                      filesystem="NTFS"),
+        ])
+        self.assertNotEqual(before, changed.layout_fingerprint)
+
     def test_split_blocks_mounted_partition(self):
         layout = self.make_layout(partitions=[
             Partition(1, MIB, 2*MIB, PartitionTableType.GPT, mount_points=("D:/",)),
