@@ -364,6 +364,8 @@ class PartitionManagerPage(QWidget):
         root.addWidget(self.device_identity)
 
         self.partition_map = PartitionMap()
+        self.partition_map.segment_selected.connect(self._on_partition_map_segment_selected)
+        self.partition_map.new_partition_requested.connect(self._on_partition_map_create_partition)
         root.addWidget(self.partition_map)
 
         self.main_splitter = QSplitter(Qt.Orientation.Vertical)
@@ -533,7 +535,7 @@ class PartitionManagerPage(QWidget):
             button.setToolTip(reason)
         self.operation_availability_changed.emit({"建新分区": enabled})
 
-    def _plan_create_partition(self):
+    def _plan_create_partition(self, selected_start_bytes=None):
         model = self._planning_layout
         if model is None:
             self.operation_status.setText(
@@ -567,6 +569,18 @@ class PartitionManagerPage(QWidget):
                 f" · {human_bytes(extent.size_bytes)}"
             )
             targets.append((extent, max_gib, label))
+
+        if selected_start_bytes is not None:
+            selected_start_bytes = int(selected_start_bytes)
+            targets = [
+                target for target in targets
+                if target[0].start_bytes == selected_start_bytes
+            ]
+            if not targets:
+                self.operation_status.setText(
+                    "右键所选空间已不在当前可用未分配范围中，请重新读取磁盘布局。"
+                )
+                return
 
         if not targets:
             self.operation_status.setText(
@@ -919,11 +933,20 @@ class PartitionManagerPage(QWidget):
             f"{style} · {len(parts)} 个分区"
         )
         self._set_device_identity(device)
-        map_parts = [
-            part for part in parts
+        map_pairs = [
+            (index, part)
+            for index, part in enumerate(parts)
             if not part.get("IsContainer") and not part.get("IsUnverifiedCandidate")
         ]
-        self.partition_map.set_data(map_parts, total)
+        map_parts = [part for _index, part in map_pairs]
+        map_partition_indices = [index for index, _part in map_pairs]
+        self.partition_map.set_data(
+            map_parts,
+            total,
+            free_extents=[],
+            geometry_verified=False,
+            partition_indices=map_partition_indices,
+        )
         self.partition_table.setRowCount(len(parts))
 
         for row, part in enumerate(parts):
@@ -991,8 +1014,34 @@ class PartitionManagerPage(QWidget):
         except (TypeError, ValueError, KeyError) as exc:
             self._planning_error = f"无法建立操作规划模型：{exc}"
             self._clear_operation_queue()
+        map_free_extents = (
+            self._planning_layout.free_extents()
+            if self._planning_layout is not None and self._planning_layout.geometry_verified
+            else []
+        )
+        self.partition_map.set_data(
+            map_parts,
+            total,
+            free_extents=map_free_extents,
+            geometry_verified=bool(
+                self._planning_layout is not None
+                and self._planning_layout.geometry_verified
+            ),
+            partition_indices=map_partition_indices,
+        )
         self._update_operation_availability()
         self._append_free_extent_rows()
+        if self.partition_table.rowCount() > 0:
+            first_data = self.partition_table.item(0, 0).data(Qt.ItemDataRole.UserRole)
+            if isinstance(first_data, dict) and first_data.get("kind") == "partition":
+                first_index = int(first_data.get("index", 0))
+                first_part = parts[first_index] if 0 <= first_index < len(parts) else {}
+                self.partition_map.set_selected_segment({
+                    "kind": "partition",
+                    "index": first_index,
+                    "start_bytes": int(first_part.get("Offset") or 0),
+                    "size_bytes": int(first_part.get("Size") or 0),
+                })
         self.operation_status.setText(
             f"{validation_status}\n"
             "当前仅开放经验证 GPT 磁盘的新建分区方案预览；不会写入磁盘。"
@@ -1070,6 +1119,43 @@ class PartitionManagerPage(QWidget):
         self.detail_hint.setText(
             f"未分配空间 {index + 1} · {human_bytes(extent.size_bytes)}"
         )
+        self.partition_map.set_selected_segment({
+            "kind": "free_extent",
+            "index": index,
+            "start_bytes": extent.start_bytes,
+            "size_bytes": extent.size_bytes,
+        })
+
+    def _on_partition_map_segment_selected(self, target):
+        if not isinstance(target, dict):
+            return
+        kind = target.get("kind")
+        for row in range(self.partition_table.rowCount()):
+            item = self.partition_table.item(row, 0)
+            data = item.data(Qt.ItemDataRole.UserRole) if item else None
+            if not isinstance(data, dict):
+                continue
+            if kind == "partition" and data.get("kind") == "partition":
+                if int(data.get("index", -1)) == int(target.get("index", -2)):
+                    self.partition_table.setCurrentCell(row, 0)
+                    self.partition_table.selectRow(row)
+                    return
+            elif kind == "free_extent" and data.get("kind") == "free_extent":
+                if (
+                    int(data.get("start_bytes", -1)) == int(target.get("start_bytes", -2))
+                    and int(data.get("size_bytes", -1)) == int(target.get("size_bytes", -2))
+                ):
+                    self.partition_table.setCurrentCell(row, 0)
+                    self.partition_table.selectRow(row)
+                    return
+
+    def _on_partition_map_create_partition(self, target):
+        if not isinstance(target, dict) or target.get("kind") != "free_extent":
+            return
+        if int(target.get("size_bytes") or 0) < int(0.001 * (1024 ** 3)):
+            self.operation_status.setText("所选空间过小，仅作为对齐间隙显示，不能新建分区。")
+            return
+        self._plan_create_partition(selected_start_bytes=int(target["start_bytes"]))
 
     def _show_partition_details(self, row, column, previous_row, previous_column):
         if row < 0 or row >= self.partition_table.rowCount():
@@ -1098,6 +1184,12 @@ class PartitionManagerPage(QWidget):
             return
         part = parts[part_index]
         row = part_index
+        self.partition_map.set_selected_segment({
+            "kind": "partition",
+            "index": part_index,
+            "start_bytes": int(part.get("Offset") or 0),
+            "size_bytes": int(part.get("Size") or 0),
+        })
         logical_sector = max(int(self._layout.get("logical_sector_size") or 512), 1)
         offset = int(part.get("Offset") or 0)
         size = int(part.get("Size") or 0)
