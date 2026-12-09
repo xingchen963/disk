@@ -141,6 +141,7 @@ class PartitionLayout:
             "table_type": self.table_type.value,
             "usable_start_bytes": self.usable_start_bytes,
             "usable_end_bytes": self.effective_usable_end_bytes,
+            "max_partition_entries": self.max_partition_entries,
             "metadata_extents": sorted(
                 (item.start_bytes, item.size_bytes) for item in self.metadata_extents
             ),
@@ -156,6 +157,7 @@ class PartitionLayout:
                     "unique_id": item.unique_id,
                     "name": item.name,
                     "filesystem": item.filesystem,
+                    "mount_points": sorted(item.mount_points),
                     "flags": sorted(item.flags),
                     "attributes": item.attributes,
                 }
