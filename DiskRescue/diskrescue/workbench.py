@@ -832,7 +832,12 @@ class MainWindow(QMainWindow):
     def _sync_partition_menu_actions(self, availability):
         states = availability if isinstance(availability, dict) else {}
         for label, action in self.partition_menu_actions.items():
-            action.setEnabled(bool(states.get(label, False)))
+            enabled = bool(states.get(label, False))
+            action.setEnabled(enabled)
+            if label == "建新分区" and enabled:
+                action.setToolTip(
+                    "仅生成经几何校验的 GPT 新建分区预览方案；加入操作队列不会写入磁盘。"
+                )
 
     def _build_partition_tab(self):
         page = QWidget()
