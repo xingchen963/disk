@@ -968,7 +968,7 @@ class PartitionManagerPage(QWidget):
             ]
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(value)
-                cell.setData(Qt.ItemDataRole.UserRole, row)
+                cell.setData(Qt.ItemDataRole.UserRole, {"kind": "partition", "index": row})
                 self.partition_table.setItem(row, column, cell)
             self.partition_table.setRowHeight(row, 28)
 
@@ -992,16 +992,107 @@ class PartitionManagerPage(QWidget):
             self._planning_error = f"无法建立操作规划模型：{exc}"
             self._clear_operation_queue()
         self._update_operation_availability()
+        self._append_free_extent_rows()
         self.operation_status.setText(
             f"{validation_status}\n"
             "当前仅开放经验证 GPT 磁盘的新建分区方案预览；不会写入磁盘。"
         )
 
-    def _show_partition_details(self, row, column, previous_row, previous_column):
-        parts = self._layout.get("partitions", []) or []
-        if row < 0 or row >= len(parts):
+    def _append_free_extent_rows(self):
+        """Append verified unallocated extents as first-class selectable rows."""
+        model = self._planning_layout
+        if model is None or not model.geometry_verified:
             return
-        part = parts[row]
+        try:
+            extents = model.free_extents()
+        except (TypeError, ValueError):
+            return
+
+        sector = model.disk.logical_sector_size
+        table = self.partition_table
+        for index, extent in enumerate(extents, start=1):
+            row = table.rowCount()
+            table.insertRow(row)
+            start_lba = extent.start_bytes // sector
+            end_lba = extent.end_bytes_exclusive // sector
+            values = [
+                "—",
+                "—",
+                f"未分配空间 {index}",
+                model.table_type.value.upper(),
+                "未分配",
+                f"{start_lba:,}",
+                human_bytes(extent.size_bytes),
+                "可用于新建分区",
+            ]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                item.setData(
+                    Qt.ItemDataRole.UserRole,
+                    {
+                        "kind": "free_extent",
+                        "index": index - 1,
+                        "start_bytes": extent.start_bytes,
+                        "size_bytes": extent.size_bytes,
+                    },
+                )
+                table.setItem(row, column, item)
+            table.setRowHeight(row, 28)
+
+    def _show_free_extent_details(self, extent, index):
+        model = self._planning_layout
+        if model is None:
+            return
+        sector = model.disk.logical_sector_size
+        start_lba = extent.start_bytes // sector
+        end_lba = extent.end_bytes_exclusive // sector
+        rows = [
+            ("空间类型", "未分配空间"),
+            ("编号", f"未分配空间 {index + 1}"),
+            ("分区表", model.table_type.value.upper()),
+            ("起始偏移", f"{extent.start_bytes:,} 字节"),
+            ("结束偏移（不包含）", f"{extent.end_bytes_exclusive:,} 字节"),
+            ("起始 LBA", f"{start_lba:,}"),
+            ("结束 LBA（不包含）", f"{end_lba:,}"),
+            ("可用容量", f"{human_bytes(extent.size_bytes)} ({extent.size_bytes:,} 字节)"),
+            ("状态", "未被分区或分区表元数据占用"),
+            ("可执行操作", "可作为新建分区方案的目标空间"),
+        ]
+        self.details.setRowCount(len(rows))
+        for row, (key, value) in enumerate(rows):
+            self.details.setItem(row, 0, QTableWidgetItem(str(key)))
+            self.details.setItem(row, 1, QTableWidgetItem(str(value)))
+        self.detail_hint.setText(
+            f"未分配空间 {index + 1} · {human_bytes(extent.size_bytes)}"
+        )
+
+    def _show_partition_details(self, row, column, previous_row, previous_column):
+        if row < 0 or row >= self.partition_table.rowCount():
+            return
+        selected_item = self.partition_table.item(row, 0)
+        row_data = selected_item.data(Qt.ItemDataRole.UserRole) if selected_item else None
+        if isinstance(row_data, dict) and row_data.get("kind") == "free_extent":
+            model = self._planning_layout
+            if model is None:
+                return
+            index = int(row_data.get("index", -1))
+            try:
+                extent = model.free_extents()[index]
+            except (IndexError, TypeError, ValueError):
+                return
+            self._show_free_extent_details(extent, index)
+            return
+
+        parts = self._layout.get("partitions", []) or []
+        part_index = (
+            int(row_data.get("index", row))
+            if isinstance(row_data, dict) and row_data.get("kind") == "partition"
+            else row
+        )
+        if part_index < 0 or part_index >= len(parts):
+            return
+        part = parts[part_index]
+        row = part_index
         logical_sector = max(int(self._layout.get("logical_sector_size") or 512), 1)
         offset = int(part.get("Offset") or 0)
         size = int(part.get("Size") or 0)
