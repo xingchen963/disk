@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QApplication
 
 from diskrescue.partition.status import format_partition_validation
@@ -233,6 +234,22 @@ class PartitionValidationStatusTests(unittest.TestCase):
             self.assertIn("起始 LBA", page.details.item(5, 0).text())
             self.assertIn("可用容量", page.details.item(7, 0).text())
             self.assertIn("未分配空间 1", page.detail_hint.text())
+
+            page.partition_map.resize(1000, 60)
+            target = page.partition_map._segment_at_position(QPoint(500, 30))
+            self.assertEqual(target["kind"], "free_extent")
+            self.assertEqual(target["start_bytes"], 5 * 1024 * 1024)
+
+            page._on_partition_map_segment_selected(target)
+            self.assertEqual(page.partition_table.currentRow(), 1)
+            self.assertEqual(page.details.item(0, 1).text(), "未分配空间")
+
+            requested_starts = []
+            page._plan_create_partition = lambda selected_start_bytes=None: requested_starts.append(
+                selected_start_bytes
+            )
+            page._on_partition_map_create_partition(target)
+            self.assertEqual(requested_starts, [5 * 1024 * 1024])
         finally:
             page.close()
 
