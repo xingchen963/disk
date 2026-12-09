@@ -200,6 +200,7 @@ class DirectorySearchWorker(QThread):
                         "cancelled": False,
                         "warnings": [],
                         "error": "",
+                        "warnings": [build_result["warning"]] if build_result.get("warning") else [],
                         "indexed": True,
                         "index_built": index_built,
                         "rebuild_only": True,
@@ -2085,11 +2086,14 @@ class MainWindow(QMainWindow):
         if result.get("rebuild_only"):
             self._directory_cache.clear()
             self.file_table.setRowCount(0)
-            self.file_summary.setText(
+            message = (
                 f"NTFS 索引重建完成：{int(result.get('scanned', 0)):,} 条 MFT 记录。"
                 "后续目录浏览和文件名搜索将优先使用本地索引；"
                 "USN Journal 可用时将自动增量同步。"
             )
+            if result.get("warnings"):
+                message += " " + "；".join(str(item) for item in result["warnings"])
+            self.file_summary.setText(message)
             self.file_search_progress.setFormat("索引完成")
             self.file_search_progress_label.setText("NTFS 索引已就绪")
             self._navigate_windows_directory(self._browser_path, add_history=False)
