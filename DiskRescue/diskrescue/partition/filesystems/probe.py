@@ -409,8 +409,16 @@ def _capability_payload(name: str, windows_mounted: bool) -> dict:
         "file_content_read": bool(windows_mounted),
         "raw_file_content_read": False,
         "writable": capability.writable,
-        "supported_operations": list(capability.supported_operations),
     })
+    runtime_operations = (
+        "signature_detection", "windows_volume_browse", "metadata_read",
+        "directory_browse", "file_content_read", "raw_file_content_read",
+        "check", "format", "resize", "shrink", "grow", "change_label",
+        "clone", "repair", "decrypt", "file_recovery", "partition_write",
+    )
+    payload["supported_operations"] = [
+        operation for operation in runtime_operations if payload.get(operation)
+    ]
     return payload
 
 
