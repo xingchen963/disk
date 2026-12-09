@@ -56,7 +56,7 @@ class USNJournalContinuityTests(unittest.TestCase):
 
     def test_rejects_truncated_usn_journal_data(self):
         with self.assertRaises(ValueError):
-            parse_usn_journal_data(b"\\x00" * 55)
+            parse_usn_journal_data(bytes(55))
 
     def test_accepts_contiguous_journal_position(self):
         current = {
