@@ -6,8 +6,17 @@ from pathlib import Path
 
 from diskrescue.ntfs_index import (
     NTFSIndex,
+    NTFSIndexNeedsRebuild,
+    USN_REASON_FILE_CREATE,
+    USN_REASON_FILE_DELETE,
+    USN_REASON_HARD_LINK_CHANGE,
+    USN_REASON_RENAME_NEW_NAME,
+    USN_REASON_RENAME_OLD_NAME,
     _connect_database,
     _set_metadata,
+    apply_usn_records,
+    check_journal_continuity,
+    parse_usn_journal_data,
     parse_usn_records,
 )
 
@@ -33,6 +42,110 @@ def make_usn_v2_record(
     struct.pack_into("<HH", record, 56, len(encoded_name), name_offset)
     record[name_offset:] = encoded_name
     return bytes(record)
+
+
+class USNJournalContinuityTests(unittest.TestCase):
+    def test_parses_usn_journal_data_v0(self):
+        raw = struct.pack("<QqqqqQQ", 77, 100, 500, 90, 900, 1024 * 1024, 4096)
+        parsed = parse_usn_journal_data(raw)
+        self.assertEqual(parsed["journal_id"], 77)
+        self.assertEqual(parsed["first_usn"], 100)
+        self.assertEqual(parsed["next_usn"], 500)
+        self.assertEqual(parsed["lowest_valid_usn"], 90)
+        self.assertEqual(parsed["maximum_size"], 1024 * 1024)
+
+    def test_rejects_truncated_usn_journal_data(self):
+        with self.assertRaises(ValueError):
+            parse_usn_journal_data(b"\\x00" * 55)
+
+    def test_accepts_contiguous_journal_position(self):
+        current = {
+            "journal_id": 77, "first_usn": 100,
+            "next_usn": 500, "lowest_valid_usn": 90,
+        }
+        result = check_journal_continuity(77, 250, current)
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["needs_rebuild"])
+
+    def test_requires_rebuild_when_journal_identity_changes(self):
+        current = {
+            "journal_id": 78, "first_usn": 100,
+            "next_usn": 500, "lowest_valid_usn": 90,
+        }
+        result = check_journal_continuity(77, 250, current)
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["needs_rebuild"])
+
+    def test_requires_rebuild_when_saved_usn_falls_before_valid_range(self):
+        current = {
+            "journal_id": 77, "first_usn": 300,
+            "next_usn": 500, "lowest_valid_usn": 250,
+        }
+        result = check_journal_continuity(77, 200, current)
+        self.assertTrue(result["needs_rebuild"])
+
+
+class USNJournalApplyTests(unittest.TestCase):
+    def _make_record(self, frn, parent_frn, name, reason):
+        return {
+            "frn": frn,
+            "parent_frn": parent_frn,
+            "name": name,
+            "name_fold": name.casefold(),
+            "attributes": 0x20,
+            "usn": 200,
+            "timestamp": 132537600000000000,
+            "is_dir": False,
+            "is_reparse": False,
+            "reason": reason,
+        }
+
+    def test_applies_file_create_rename_and_delete_records(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = str(Path(directory) / "journal.sqlite3")
+            connection = _connect_database(db_path)
+            root = "0005000000000005"
+            old_name = self._make_record("0001000000000100", root, "Old.txt", USN_REASON_FILE_CREATE)
+            created = apply_usn_records(connection, [old_name])
+            self.assertEqual(created["inserted_or_updated"], 1)
+
+            renamed_old = self._make_record(
+                "0001000000000100", root, "Old.txt", USN_REASON_RENAME_OLD_NAME
+            )
+            renamed_new = self._make_record(
+                "0001000000000100", root, "New.txt", USN_REASON_RENAME_NEW_NAME
+            )
+            apply_usn_records(connection, [renamed_old, renamed_new])
+            names = [
+                row[0] for row in connection.execute(
+                    "SELECT name FROM entries WHERE frn=?", ("0001000000000100",)
+                )
+            ]
+            self.assertEqual(names, ["New.txt"])
+
+            deleted = self._make_record(
+                "0001000000000100", root, "New.txt", USN_REASON_FILE_DELETE
+            )
+            result = apply_usn_records(connection, [deleted])
+            self.assertEqual(result["deleted"], 1)
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM entries WHERE frn=?", ("0001000000000100",)
+                ).fetchone()[0],
+                0,
+            )
+            connection.close()
+
+    def test_hard_link_change_requires_full_rebuild(self):
+        with tempfile.TemporaryDirectory() as directory:
+            connection = _connect_database(str(Path(directory) / "journal.sqlite3"))
+            record = self._make_record(
+                "0001000000000100", "0005000000000005",
+                "link.txt", USN_REASON_HARD_LINK_CHANGE,
+            )
+            with self.assertRaises(NTFSIndexNeedsRebuild):
+                apply_usn_records(connection, [record])
+            connection.close()
 
 
 class USNRecordParserTests(unittest.TestCase):
