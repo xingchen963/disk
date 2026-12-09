@@ -1684,12 +1684,19 @@ class MainWindow(QMainWindow):
         planning_model = getattr(self.partition_manager_page, "_planning_layout", None)
         verified = bool(planning_model is not None and planning_model.geometry_verified)
         free_extents = planning_model.free_extents() if verified else []
+        map_pairs = [
+            (index, part)
+            for index, part in enumerate(parts)
+            if not part.get("IsContainer") and not part.get("IsUnverifiedCandidate")
+        ]
+        map_parts = [part for _index, part in map_pairs]
+        map_partition_indices = [index for index, _part in map_pairs]
         self.partition_map.set_data(
-            parts,
+            map_parts,
             total,
             free_extents=free_extents,
             geometry_verified=verified,
-            partition_indices=list(range(len(parts))),
+            partition_indices=map_partition_indices,
         )
 
     def _populate_partition_tree(self, layout):
