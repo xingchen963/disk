@@ -181,6 +181,61 @@ class PartitionValidationStatusTests(unittest.TestCase):
             page.close()
 
 
+    def test_verified_unallocated_extents_are_listed_and_selectable(self):
+        page = PartitionManagerPage()
+        try:
+            device = SimpleNamespace(
+                windows_disk_number=2,
+                model="Test GPT disk",
+                name="PhysicalDrive2",
+                capacity_bytes=20 * 1024 * 1024,
+                logical_sector_size=512,
+                physical_sector_size=4096,
+                partition_style="GPT",
+                windows_serial="TEST-SERIAL",
+                bus_type="USB",
+            )
+            layout = {
+                "disk_size": device.capacity_bytes,
+                "logical_sector_size": 512,
+                "physical_sector_size": 4096,
+                "partition_table_style": "GPT",
+                "partition_table_source": "raw",
+                "geometry_verified": True,
+                "usable_start_bytes": 1024 * 1024,
+                "usable_end_bytes": 19 * 1024 * 1024,
+                "metadata_extents": [
+                    {"start_bytes": 0, "size_bytes": 1024 * 1024},
+                    {"start_bytes": 19 * 1024 * 1024, "size_bytes": 1024 * 1024},
+                ],
+                "partition_table_metadata": {
+                    "geometry_verified": True,
+                    "entry_count": 128,
+                    "warnings": [],
+                },
+                "partitions": [{
+                    "PartitionNumber": 1,
+                    "Offset": 1024 * 1024,
+                    "Size": 4 * 1024 * 1024,
+                    "PartitionTypeGuid": "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7",
+                    "PartitionTypeName": "Microsoft Basic Data",
+                    "PartitionName": "Data",
+                    "DetectedFileSystem": "NTFS",
+                }],
+            }
+            page.set_disk_data(0, device, layout)
+
+            self.assertEqual(page.partition_table.rowCount(), 2)
+            self.assertEqual(page.partition_table.item(1, 2).text(), "未分配空间 1")
+            self.assertEqual(page.partition_table.item(1, 4).text(), "未分配")
+            page.partition_table.selectRow(1)
+            self.assertEqual(page.details.item(0, 1).text(), "未分配空间")
+            self.assertIn("起始 LBA", page.details.item(5, 0).text())
+            self.assertIn("可用容量", page.details.item(7, 0).text())
+            self.assertIn("未分配空间 1", page.detail_hint.text())
+        finally:
+            page.close()
+
     def test_loading_and_empty_layout_clear_previous_partition_hint(self):
         page = PartitionManagerPage()
         try:
