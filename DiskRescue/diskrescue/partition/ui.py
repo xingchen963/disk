@@ -779,8 +779,9 @@ class PartitionManagerPage(QWidget):
             self.disk_selected.emit(disk_index)
 
     def set_loading(self, disk_index, device):
-        if self._current_disk_index != disk_index:
-            self._clear_operation_queue()
+        # Any re-read invalidates queued previews because the on-disk layout
+        # may have changed since those plans were created.
+        self._clear_operation_queue()
         self._current_disk_index = disk_index
         self._planning_layout = None
         self._planning_error = "正在读取并验证当前磁盘的分区布局。"
@@ -797,8 +798,14 @@ class PartitionManagerPage(QWidget):
         self.operation_status.setText("正在读取原始分区表并校验几何结构……")
 
     def set_disk_data(self, disk_index, device, layout):
+        previous_fingerprint = (
+            self._planning_layout.layout_fingerprint
+            if self._planning_layout is not None
+            else None
+        )
         if self._current_disk_index != disk_index:
             self._clear_operation_queue()
+            previous_fingerprint = None
         self._current_disk_index = disk_index
         self._layout = layout or {}
         self._planning_layout = None
@@ -881,9 +888,16 @@ class PartitionManagerPage(QWidget):
             self.detail_hint.setText("当前没有可显示的分区详情")
         validation_status = format_partition_validation(self._layout)
         try:
-            self._planning_layout = build_planning_layout(device, self._layout)
+            new_planning_layout = build_planning_layout(device, self._layout)
+            if (
+                previous_fingerprint
+                and previous_fingerprint != new_planning_layout.layout_fingerprint
+            ):
+                self._clear_operation_queue()
+            self._planning_layout = new_planning_layout
         except (TypeError, ValueError, KeyError) as exc:
             self._planning_error = f"无法建立操作规划模型：{exc}"
+            self._clear_operation_queue()
         self._update_operation_availability()
         self.operation_status.setText(
             f"{validation_status}\n"
