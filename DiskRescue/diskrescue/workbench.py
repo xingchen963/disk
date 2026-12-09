@@ -2089,6 +2089,7 @@ class MainWindow(QMainWindow):
             )
             self.file_search_progress.setFormat("索引完成")
             self.file_search_progress_label.setText("NTFS 索引已就绪")
+            self._navigate_windows_directory(self._browser_path, add_history=False)
             return
 
         entries = result.get("entries", [])
