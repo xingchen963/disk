@@ -209,12 +209,38 @@ class PartitionMap(QWidget):
             return left, occupied_width
         return left + occupied_width, free_width
 
+    @staticmethod
+    def unallocated_segments(partitions, disk_total_bytes):
+        """Return real gaps between verified partition extents, in byte offsets."""
+        total = max(0, int(disk_total_bytes or 0))
+        if total <= 0:
+            return []
+        occupied = []
+        for part in partitions or []:
+            try:
+                start = max(0, int(part.get("Offset") or 0))
+                size = max(0, int(part.get("Size") or 0))
+            except (AttributeError, TypeError, ValueError):
+                continue
+            end = min(total, start + size)
+            start = min(start, total)
+            if end > start:
+                occupied.append((start, end))
+        occupied.sort()
+        gaps = []
+        cursor = 0
+        for start, end in occupied:
+            if start > cursor:
+                gaps.append((cursor, start, start - cursor))
+            cursor = max(cursor, end)
+        if cursor < total:
+            gaps.append((cursor, total, total - cursor))
+        return gaps
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # Keep the partition visualization compact: no capacity captions,
-        # legend or explanatory copy around the bar.
         bar = self.rect().adjusted(1, 2, -1, -2)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(self.UNALLOCATED_COLOR))
@@ -308,6 +334,26 @@ class PartitionMap(QWidget):
                         capacity_text,
                     )
                 painter.setPen(Qt.PenStyle.NoPen)
+
+        # Label only meaningful continuous free extents. Tiny alignment gaps
+        # remain geometrically represented but are not presented as usable space.
+        label_font = QFont(painter.font())
+        label_font.setPointSize(10)
+        label_font.setBold(True)
+        painter.setFont(label_font)
+        painter.setPen(QColor("#F4F6F8"))
+        for start, end, size in self.unallocated_segments(self.parts, self.total):
+            left = bar.left() + round(bar.width() * start / self.total)
+            right = bar.left() + round(bar.width() * end / self.total)
+            segment_width = max(0, right - left)
+            if size < int(0.001 * (1024 ** 3)) or segment_width < 120:
+                continue
+            label_rect = QRect(left + 3, bar.top() + 2, max(1, segment_width - 6), max(1, bar.height() - 4))
+            painter.drawText(
+                label_rect,
+                Qt.AlignmentFlag.AlignCenter,
+                f"未分配空间\\n{human_bytes(size)}",
+            )
 
         painter.setPen(QPen(QColor("#a9b7c7"), 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
