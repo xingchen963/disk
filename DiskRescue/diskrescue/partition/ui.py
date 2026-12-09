@@ -1039,6 +1039,9 @@ class PartitionManagerPage(QWidget):
                 table.setItem(row, column, item)
             table.setRowHeight(row, 28)
 
+        if table.currentRow() < 0 and table.rowCount() > 0:
+            table.selectRow(0)
+
     def _show_free_extent_details(self, extent, index):
         model = self._planning_layout
         if model is None:
