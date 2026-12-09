@@ -123,6 +123,13 @@ class PartitionUIPlanningAdapterTests(unittest.TestCase):
         result = plan_create(model, 2 * MIB)
         self.assertFalse(result.valid)
 
+    def test_inconsistent_physical_sector_size_rejects_planning_model(self):
+        raw = make_raw_layout()
+        raw["physical_sector_size"] = 256
+
+        with self.assertRaisesRegex(ValueError, "物理扇区大小"):
+            build_planning_layout(make_device(), raw)
+
     def test_missing_windows_physical_disk_number_rejects_planning_model(self):
         device = make_device()
         device.windows_disk_number = None
