@@ -80,6 +80,54 @@ class PartitionUIPlanningAdapterTests(unittest.TestCase):
         self.assertEqual(result.plan.target_start_bytes, 5 * MIB)
         self.assertEqual(result.plan.target_size_bytes, 2 * MIB)
 
+    def test_create_plan_targets_the_selected_unallocated_extent(self):
+        raw = make_raw_layout()
+        second_partition = dict(raw["partitions"][0])
+        second_partition.update({
+            "PartitionNumber": 2,
+            "Offset": 10 * MIB,
+            "Size": 2 * MIB,
+            "PartitionUniqueGuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "PartitionName": "Second",
+        })
+        raw["partitions"].append(second_partition)
+
+        model = build_planning_layout(make_device(), raw)
+        free_extents = model.free_extents()
+
+        self.assertEqual(
+            [(extent.start_bytes, extent.size_bytes) for extent in free_extents],
+            [(5 * MIB, 5 * MIB), (12 * MIB, 7 * MIB)],
+        )
+
+        selected_extent = free_extents[1]
+        result = plan_create(
+            model,
+            2 * MIB,
+            start_bytes=selected_extent.start_bytes,
+            role=PartitionRole.DATA,
+            name="New in second gap",
+        )
+
+        self.assertTrue(result.valid, result.errors)
+        self.assertEqual(result.plan.target_start_bytes, 12 * MIB)
+        self.assertEqual(result.plan.target_size_bytes, 2 * MIB)
+
+    def test_create_plan_rejects_capacity_larger_than_selected_extent(self):
+        raw = make_raw_layout()
+        model = build_planning_layout(make_device(), raw)
+        selected_extent = model.free_extents()[0]
+
+        result = plan_create(
+            model,
+            selected_extent.size_bytes + 512,
+            start_bytes=selected_extent.start_bytes,
+            role=PartitionRole.DATA,
+        )
+
+        self.assertFalse(result.valid)
+        self.assertTrue(any("not entirely unallocated" in error for error in result.errors))
+
     def test_unverified_geometry_never_produces_a_valid_create_plan(self):
         model = build_planning_layout(
             make_device(),
