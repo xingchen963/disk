@@ -84,6 +84,12 @@ pyinstaller --noconfirm --clean --windowed --uac-admin --name DiskRescue main.py
 ## Development status
 This is a source-code prototype, not a tested production recovery tool. Hardware-specific USB bridge behavior, raw-sector access permissions, damaged partition structures, and Windows PE compatibility require validation on real hardware.
 
+## Partition Manager workspace
+
+- GPT create-plan preview requires a verified layout and explicitly selects one continuous unallocated extent. The dialog shows the extent's start/end LBA and capacity; the requested partition size is bounded by that selected extent.
+- Unallocated space is not an unknown filesystem partition and is not an existing partition. The gray disk-map area represents space not currently assigned to a partition.
+- Adding a plan to the queue does not change the partition table or write to the disk. GPT serialization and safe write transactions are not implemented.
+
 ## Partition Manager (new independent module)
 
 The independent `diskrescue.partition` package establishes the platform-neutral foundation for partition administration: normalized disk/partition/table models, byte-accurate free-space calculation, layout validation, and side-effect-free preview plans for create, delete, adjacent merge, copy, and grow operations. It does **not** write to physical disks yet. See [Partition Manager architecture and roadmap](docs/PARTITION_MANAGER.md).
