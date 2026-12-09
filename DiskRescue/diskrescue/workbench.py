@@ -111,8 +111,8 @@ class DirectoryReadWorker(QThread):
                                 warnings.append(
                                     str(sync.get("error") or "USN Journal 不连续；当前索引可能过期，请重建。")
                                 )
-                            if not sync.get("supported"):
-                                warnings.append(str(sync.get("warning") or "未启用 USN Journal，当前为索引快照。"))
+                            if not sync.get("supported") and not sync.get("warning"):
+                                warnings.append("未启用 USN Journal，当前为索引快照。")
                             result["warnings"] = warnings
                             result["indexed"] = True
                             if sync.get("needs_rebuild"):
@@ -225,7 +225,10 @@ class DirectorySearchWorker(QThread):
                             "原索引无法连续增量同步，已自动执行全量 MFT 重建："
                             + str(sync_result.get("error") or "USN Journal 不连续。")
                         )
-                    if sync_result and sync_result.get("supported") is False:
+                    if (
+                        sync_result and sync_result.get("supported") is False
+                        and not sync_result.get("warning")
+                    ):
                         result["warnings"].append(
                             "该卷没有可用的 USN Journal；索引不能自动跟踪文件变化。"
                         )
