@@ -546,6 +546,315 @@ def _open_volume_read_only(root_path: str):
     return kernel32, handle
 
 
+def _device_io_control(
+    kernel32,
+    handle,
+    control_code: int,
+    input_data: bytes | None = None,
+    output_size: int = DEFAULT_ENUM_BUFFER_SIZE,
+) -> bytes:
+    from ctypes import wintypes
+
+    device_io = kernel32.DeviceIoControl
+    device_io.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+        wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+        wintypes.LPVOID,
+    ]
+    device_io.restype = wintypes.BOOL
+    input_buffer = ctypes.create_string_buffer(input_data) if input_data is not None else None
+    output_buffer = ctypes.create_string_buffer(output_size)
+    bytes_returned = wintypes.DWORD()
+    ok = device_io(
+        handle, control_code,
+        input_buffer, len(input_data) if input_data is not None else 0,
+        output_buffer, output_size,
+        ctypes.byref(bytes_returned), None,
+    )
+    if not ok:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return output_buffer.raw[:int(bytes_returned.value)]
+
+
+def _query_usn_journal_handle(kernel32, handle) -> dict[str, int]:
+    data = _device_io_control(
+        kernel32, handle, FSCTL_QUERY_USN_JOURNAL,
+        input_data=None, output_size=128,
+    )
+    return parse_usn_journal_data(data)
+
+
+def _read_usn_journal_page(
+    kernel32,
+    handle,
+    start_usn: int,
+    journal_id: int,
+    buffer_size: int = DEFAULT_ENUM_BUFFER_SIZE,
+) -> tuple[int, list[dict[str, Any]]]:
+    # READ_USN_JOURNAL_DATA_V0: StartUsn, ReasonMask, ReturnOnlyOnClose,
+    # Timeout, BytesToWaitFor, UsnJournalID.
+    request = struct.pack(
+        "<qIIQQQ",
+        int(start_usn), 0xFFFFFFFF, 0, 0, 0, int(journal_id),
+    )
+    data = _device_io_control(
+        kernel32, handle, FSCTL_READ_USN_JOURNAL,
+        input_data=request, output_size=buffer_size,
+    )
+    if len(data) < 8:
+        raise ValueError("USN Journal 读取结果缺少 NextUsn")
+    next_usn = struct.unpack_from("<q", data, 0)[0]
+    return int(next_usn), parse_usn_records(data[8:])
+
+
+def _delete_indexed_name(
+    connection: sqlite3.Connection,
+    frn: str,
+    parent_frn: str,
+    name: str,
+    fts_enabled: bool,
+) -> int:
+    rows = connection.execute(
+        "SELECT row_id FROM entries WHERE frn=? AND parent_frn=? AND name=?",
+        (frn, parent_frn, name),
+    ).fetchall()
+    for row in rows:
+        row_id = int(row["row_id"])
+        if fts_enabled:
+            connection.execute("DELETE FROM names_fts WHERE rowid=?", (row_id,))
+    connection.execute(
+        "DELETE FROM entries WHERE frn=? AND parent_frn=? AND name=?",
+        (frn, parent_frn, name),
+    )
+    return len(rows)
+
+
+def _upsert_indexed_name(
+    connection: sqlite3.Connection,
+    record: dict[str, Any],
+    fts_enabled: bool,
+) -> None:
+    connection.execute(
+        "INSERT INTO entries("
+        "frn,parent_frn,name,name_fold,attributes,usn,timestamp,is_dir,is_reparse"
+        ") VALUES(?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(frn,parent_frn,name) DO UPDATE SET "
+        "name_fold=excluded.name_fold, attributes=excluded.attributes, "
+        "usn=excluded.usn, timestamp=excluded.timestamp, "
+        "is_dir=excluded.is_dir, is_reparse=excluded.is_reparse",
+        (
+            record["frn"], record["parent_frn"], record["name"],
+            record["name_fold"], int(record["attributes"]), int(record["usn"]),
+            int(record["timestamp"]), int(record["is_dir"]),
+            int(record["is_reparse"]),
+        ),
+    )
+    if fts_enabled:
+        row = connection.execute(
+            "SELECT row_id FROM entries WHERE frn=? AND parent_frn=? AND name=?",
+            (record["frn"], record["parent_frn"], record["name"]),
+        ).fetchone()
+        if row is not None:
+            row_id = int(row["row_id"])
+            connection.execute("DELETE FROM names_fts WHERE rowid=?", (row_id,))
+            connection.execute(
+                "INSERT INTO names_fts(rowid, name) VALUES(?, ?)",
+                (row_id, record["name"]),
+            )
+
+
+def apply_usn_records(
+    connection: sqlite3.Connection,
+    records: list[dict[str, Any]],
+    fts_enabled: bool = False,
+) -> dict[str, int]:
+    """Apply journal name/metadata events in USN order to an open DB transaction."""
+    inserted_or_updated = 0
+    deleted = 0
+    ignored = 0
+    for record in records:
+        reason = int(record["reason"])
+        if reason & USN_REASON_HARD_LINK_CHANGE:
+            raise NTFSIndexNeedsRebuild(
+                "检测到 NTFS 硬链接变化；当前索引器尚不安全地维护多名称链接，需全量重建。"
+            )
+        if reason & USN_REASON_FILE_DELETE:
+            deleted += _delete_indexed_name(
+                connection, record["frn"], record["parent_frn"],
+                record["name"], fts_enabled,
+            )
+            continue
+        if reason & USN_REASON_RENAME_OLD_NAME:
+            deleted += _delete_indexed_name(
+                connection, record["frn"], record["parent_frn"],
+                record["name"], fts_enabled,
+            )
+            if not (reason & USN_REASON_RENAME_NEW_NAME):
+                continue
+        update_mask = (
+            USN_REASON_FILE_CREATE
+            | USN_REASON_RENAME_NEW_NAME
+            | USN_REASON_BASIC_INFO_CHANGE
+            | USN_REASON_REPARSE_POINT_CHANGE
+        )
+        if reason & update_mask and record["name"]:
+            if int(record["frn"], 16) & NTFS_MFT_RECORD_NUMBER_MASK == 5:
+                ignored += 1
+                continue
+            _upsert_indexed_name(connection, record, fts_enabled)
+            inserted_or_updated += 1
+        else:
+            ignored += 1
+    return {
+        "inserted_or_updated": inserted_or_updated,
+        "deleted": deleted,
+        "ignored": ignored,
+    }
+
+
+def _read_journal_range(
+    kernel32,
+    handle,
+    start_usn: int,
+    end_usn: int,
+    journal_id: int,
+    connection: sqlite3.Connection,
+    fts_enabled: bool,
+    cancel_check: Callable[[], bool] | None = None,
+    progress_callback: Callable[[int], None] | None = None,
+) -> tuple[int, dict[str, int]]:
+    cursor = int(start_usn)
+    totals = {"inserted_or_updated": 0, "deleted": 0, "ignored": 0, "records": 0}
+    while cursor < int(end_usn):
+        if cancel_check is not None and cancel_check():
+            raise InterruptedError("USN 增量同步已取消")
+        next_usn, records = _read_usn_journal_page(
+            kernel32, handle, cursor, journal_id,
+        )
+        if next_usn < cursor:
+            raise NTFSIndexNeedsRebuild("USN Journal 返回了倒退的 NextUsn。")
+        if records:
+            applied = apply_usn_records(connection, records, fts_enabled)
+            for key, value in applied.items():
+                totals[key] += int(value)
+            totals["records"] += len(records)
+        if progress_callback is not None:
+            progress_callback(totals["records"])
+        if next_usn <= cursor:
+            if records:
+                raise NTFSIndexNeedsRebuild("USN Journal 没有推进读取位置，不能证明增量完整。")
+            break
+        cursor = next_usn
+    return cursor, totals
+
+
+def synchronize_ntfs_index(
+    root_path: str,
+    db_path: str,
+    cancel_check: Callable[[], bool] | None = None,
+    progress_callback: Callable[[int], None] | None = None,
+) -> dict[str, Any]:
+    """Replay complete USN Journal changes; request a rebuild on any continuity gap."""
+    if os.name != "nt":
+        return {"ok": False, "needs_rebuild": False, "error": "USN 增量同步只能在 Windows 上运行。"}
+    if not os.path.isfile(db_path):
+        return {"ok": False, "needs_rebuild": True, "error": "NTFS 索引数据库不存在，需要全量建立。"}
+
+    connection = None
+    kernel32 = None
+    handle = None
+    try:
+        connection = sqlite3.connect(os.path.abspath(db_path), timeout=30.0)
+        connection.row_factory = sqlite3.Row
+        metadata = dict(connection.execute("SELECT key, value FROM metadata"))
+        if metadata.get("state") != "ready":
+            return {"ok": False, "needs_rebuild": True, "error": "NTFS 索引未完整建立。"}
+        if os.path.normcase(os.path.abspath(metadata.get("root_path", ""))) != os.path.normcase(os.path.abspath(root_path)):
+            return {"ok": False, "needs_rebuild": True, "error": "NTFS 索引与当前卷路径不匹配。"}
+        current_serial = volume_identity(root_path)
+        if metadata.get("volume_serial") != current_serial:
+            return {"ok": False, "needs_rebuild": True, "error": "卷序列号已改变，不能复用旧索引。"}
+        if metadata.get("journal_available") != "1":
+            return {
+                "ok": True, "needs_rebuild": False, "supported": False,
+                "changed": False,
+                "warning": "该卷在建立索引时没有可用的 USN Journal；当前使用快照，文件变化后请手动重建。",
+            }
+
+        kernel32, handle = _open_volume_read_only(root_path)
+        current = _query_usn_journal_handle(kernel32, handle)
+        saved_journal_id = int(metadata.get("journal_id", "0"))
+        saved_last_usn = int(metadata.get("last_usn", "0"))
+        continuity = check_journal_continuity(saved_journal_id, saved_last_usn, current)
+        if not continuity["ok"]:
+            return {
+                "ok": False, "needs_rebuild": True,
+                "error": continuity["reason"],
+            }
+        if int(current["next_usn"]) == saved_last_usn:
+            return {
+                "ok": True, "needs_rebuild": False, "supported": True,
+                "changed": False, "last_usn": saved_last_usn,
+                "updated": 0, "deleted": 0,
+            }
+
+        connection.execute("BEGIN IMMEDIATE")
+        cursor, totals = _read_journal_range(
+            kernel32, handle, saved_last_usn, int(current["next_usn"]),
+            saved_journal_id, connection,
+            metadata.get("fts_enabled", "0") == "1",
+            cancel_check=cancel_check,
+            progress_callback=progress_callback,
+        )
+        _set_metadata(connection, {
+            "last_usn": str(cursor),
+            "journal_first_usn": str(current["first_usn"]),
+            "journal_next_usn": str(current["next_usn"]),
+            "indexed_at": str(time.time()),
+            "freshness": "USN Journal incrementally synchronized",
+            "record_count": str(connection.execute("SELECT COUNT(*) FROM entries").fetchone()[0]),
+        })
+        connection.commit()
+        return {
+            "ok": True, "needs_rebuild": False, "supported": True,
+            "changed": bool(totals["records"]),
+            "last_usn": cursor,
+            "updated": totals["inserted_or_updated"],
+            "deleted": totals["deleted"],
+            "journal_records": totals["records"],
+        }
+    except InterruptedError as exc:
+        if connection is not None:
+            connection.rollback()
+        return {"ok": False, "cancelled": True, "needs_rebuild": False, "error": str(exc)}
+    except NTFSIndexNeedsRebuild as exc:
+        if connection is not None:
+            connection.rollback()
+        return {"ok": False, "needs_rebuild": True, "error": str(exc)}
+    except OSError as exc:
+        if connection is not None:
+            connection.rollback()
+        code = getattr(exc, "winerror", None)
+        needs_rebuild = code in (
+            ERROR_JOURNAL_DELETE_IN_PROGRESS,
+            ERROR_JOURNAL_NOT_ACTIVE,
+            ERROR_JOURNAL_ENTRY_DELETED,
+        )
+        return {
+            "ok": False, "needs_rebuild": needs_rebuild,
+            "error": f"USN Journal 同步失败：{exc}",
+        }
+    except (sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+        if connection is not None:
+            connection.rollback()
+        return {"ok": False, "needs_rebuild": False, "error": f"NTFS 索引同步失败：{exc}"}
+    finally:
+        if connection is not None:
+            connection.close()
+        if handle is not None and kernel32 is not None:
+            kernel32.CloseHandle(handle)
+
+
 def build_ntfs_index(
     root_path: str,
     db_path: str,
