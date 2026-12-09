@@ -250,6 +250,16 @@ class PartitionMap(QWidget):
             details_action.triggered.connect(
                 lambda checked=False: self.segment_selected.emit(dict(target))
             )
+            menu.addSeparator()
+            for label, reason in (
+                ("删除分区", "分区表写入事务尚未实现"),
+                ("格式化分区", "文件系统格式化后端尚未实现"),
+                ("扩容 / 调整分区大小", "文件系统移动、收缩和扩容后端尚未实现"),
+                ("复制分区", "分区克隆后端尚未实现"),
+            ):
+                action = menu.addAction(label)
+                action.setEnabled(False)
+                action.setToolTip(f"暂不可用：{reason}")
         menu.exec(global_position)
 
     @classmethod
