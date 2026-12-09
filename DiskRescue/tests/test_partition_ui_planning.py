@@ -1,0 +1,122 @@
+import unittest
+from types import SimpleNamespace
+
+from diskrescue.partition.models import PartitionRole, PartitionTableType
+from diskrescue.partition.operations import plan_create
+from diskrescue.partition.ui import build_planning_layout
+
+MIB = 1024 * 1024
+
+
+def make_device():
+    return SimpleNamespace(
+        windows_disk_number=2,
+        model="Test GPT disk",
+        name="Test GPT disk",
+        windows_serial="TEST-SERIAL",
+        capacity_bytes=20 * MIB,
+        logical_sector_size=512,
+        physical_sector_size=4096,
+        bus_type="USB",
+        partition_style="GPT",
+    )
+
+
+def make_raw_layout(geometry_verified=True, table_style="GPT"):
+    return {
+        "disk_size": 20 * MIB,
+        "logical_sector_size": 512,
+        "physical_sector_size": 4096,
+        "partition_table_style": table_style,
+        "partition_table_source": "raw",
+        "geometry_verified": geometry_verified,
+        "usable_start_bytes": MIB,
+        "usable_end_bytes": 19 * MIB,
+        "metadata_extents": [
+            {"start_bytes": 0, "size_bytes": MIB},
+            {"start_bytes": 19 * MIB, "size_bytes": MIB},
+        ],
+        "partition_table_metadata": {
+            "geometry_verified": geometry_verified,
+            "entry_count": 128 if table_style == "GPT" else None,
+            "warnings": [],
+        },
+        "partitions": [
+            {
+                "PartitionNumber": 1,
+                "Offset": MIB,
+                "Size": 4 * MIB,
+                "PartitionTypeGuid": "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7",
+                "PartitionUniqueGuid": "11111111-2222-3333-4444-555555555555",
+                "PartitionTypeName": "Microsoft Basic Data",
+                "PartitionName": "Data",
+                "DetectedFileSystem": "NTFS",
+                "DriveLetter": "",
+                "AccessPaths": [],
+                "IsBoot": False,
+                "IsSystem": False,
+                "IsHidden": False,
+                "IsReadOnly": False,
+                "IsOffline": False,
+            }
+        ],
+    }
+
+
+class PartitionUIPlanningAdapterTests(unittest.TestCase):
+    def test_verified_gpt_layout_builds_byte_accurate_plan_model(self):
+        model = build_planning_layout(make_device(), make_raw_layout())
+
+        self.assertEqual(model.disk.device_path, r"\\.\PhysicalDrive2")
+        self.assertEqual(model.disk.serial, "TEST-SERIAL")
+        self.assertEqual(model.table_type, PartitionTableType.GPT)
+        self.assertTrue(model.geometry_verified)
+        self.assertEqual(model.max_partition_entries, 128)
+        self.assertEqual(model.partitions[0].role, PartitionRole.DATA)
+        self.assertEqual(model.validate(), [])
+
+        result = plan_create(model, 2 * MIB, role=PartitionRole.DATA, name="New")
+        self.assertTrue(result.valid, result.errors)
+        self.assertEqual(result.plan.target_start_bytes, 5 * MIB)
+        self.assertEqual(result.plan.target_size_bytes, 2 * MIB)
+
+    def test_unverified_geometry_never_produces_a_valid_create_plan(self):
+        model = build_planning_layout(
+            make_device(),
+            make_raw_layout(geometry_verified=False),
+        )
+
+        result = plan_create(model, 2 * MIB)
+        self.assertFalse(result.valid)
+        self.assertTrue(any("not been verified" in error for error in result.errors))
+
+    def test_non_gpt_layout_remains_outside_first_create_allocator(self):
+        model = build_planning_layout(
+            make_device(),
+            make_raw_layout(table_style="MBR"),
+        )
+
+        self.assertEqual(model.table_type, PartitionTableType.MBR)
+        result = plan_create(model, 2 * MIB)
+        self.assertFalse(result.valid)
+        self.assertTrue(any("dedicated allocator" in error for error in result.errors))
+
+    def test_malformed_metadata_extent_blocks_model_creation(self):
+        raw = make_raw_layout()
+        raw["metadata_extents"] = [{"start_bytes": -512, "size_bytes": MIB}]
+
+        with self.assertRaises(ValueError):
+            build_planning_layout(make_device(), raw)
+
+    def test_mounted_drive_path_is_preserved_in_planning_model(self):
+        raw = make_raw_layout()
+        raw["partitions"][0]["DriveLetter"] = "F"
+
+        model = build_planning_layout(make_device(), raw)
+
+        self.assertEqual(model.partitions[0].mount_points, (r"F:\\",))
+        self.assertTrue(model.partitions[0].attributes["is_mounted"])
+
+
+if __name__ == "__main__":
+    unittest.main()
