@@ -189,10 +189,11 @@ same disposable VHDX:
 
 - A normal transaction restores all five parser-verified GPT metadata ranges
   and verifies every write by flushing and reading it back.
-- An injected write failure must roll the attempted ranges back to the exact
-  pre-transaction image.
-- A second injected failure forces `RECOVERY_REQUIRED`; a fresh backend and
-  a fresh `FileGPTJournalStore` reload the saved preimage and recover it.
+- A fault injected after Windows accepts the final PMBR write must roll
+  the changed GPT metadata back to the exact pre-transaction image.
+- A second injected failure on that PMBR rollback forces
+  `RECOVERY_REQUIRED`; a fresh backend and a fresh `FileGPTJournalStore`
+  reload the saved preimage and recover it.
 - A final transaction restores the original GPT metadata before cleanup.
 
 Before raw metadata writes, the test removes the temporary NTFS drive-letter
