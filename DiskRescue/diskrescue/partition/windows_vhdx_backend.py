@@ -34,7 +34,7 @@ FILE_SHARE_READ = 0x00000001
 FILE_SHARE_WRITE = 0x00000002
 OPEN_EXISTING = 3
 FILE_ATTRIBUTE_NORMAL = 0x00000080
-_VOLUME_GUID_PATH = re.compile(r"^\\\\\\?\\\\Volume\\{[0-9a-fA-F-]{36}\\}$", re.IGNORECASE)
+_VOLUME_GUID_PATH = re.compile(r"^\\\\\?\\Volume\{[0-9a-fA-F-]{36}\}$", re.IGNORECASE)
 
 
 class WindowsVHDXBackendError(RuntimeError):
