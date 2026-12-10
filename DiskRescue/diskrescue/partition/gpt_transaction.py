@@ -1,8 +1,8 @@
-"""GPT restore transaction engine restricted to sparse in-memory virtual disks.
+"""GPT restore transactions restricted to explicit disposable virtual-disk backends.
 
-This module exercises ordered metadata writes, per-extent read-back, rollback,
-and interrupted-transaction recovery without exposing a physical-device writer.
-The journal implementation in this module is intentionally in-memory only.
+The default backend is sparse memory. A second exact backend type is allowed only
+for the opt-in Windows disposable-VHDX integration test. No generic disk writer,
+physical-disk backend, or caller-supplied write callback is accepted.
 """
 from __future__ import annotations
 
@@ -436,7 +436,7 @@ class FileGPTJournalStore:
 
 @dataclass(frozen=True)
 class GPTRestoreTransactionResult:
-    """Outcome of an in-memory-only GPT restore transaction."""
+    """Outcome of a transaction on an explicitly supported virtual test disk."""
 
     status: str
     transaction_id: str
@@ -447,6 +447,8 @@ class GPTRestoreTransactionResult:
     rollback_extent_count: int
     journal_state: str
     physical_disk_write_attempted: bool = False
+    virtual_disk_write_attempted: bool = False
+    raw_device_write_attempted: bool = False
 
     @property
     def passed(self) -> bool:
@@ -457,9 +459,35 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _is_supported_virtual_backend(backend: object) -> bool:
+    if type(backend) is SparseMemoryVirtualDisk:
+        return True
+    # Import lazily to keep the core transaction module independent of Windows
+    # APIs and to avoid a module cycle with the opt-in integration harness.
+    try:
+        from .windows_vhdx_backend import WindowsVHDXDiskBackend
+    except ImportError:
+        return False
+    return type(backend) is WindowsVHDXDiskBackend
+
+
+def _backend_write_flags(backend: object) -> dict[str, bool]:
+    return {
+        "physical_disk_write_attempted": bool(
+            getattr(backend, "physical_disk_write_attempted", False)
+        ),
+        "virtual_disk_write_attempted": bool(
+            getattr(backend, "virtual_disk_write_attempted", False)
+        ),
+        "raw_device_write_attempted": bool(
+            getattr(backend, "raw_device_write_attempted", False)
+        ),
+    }
+
+
 def _verify_virtual_identity(
     backup: PartitionTableBackup,
-    backend: SparseMemoryVirtualDisk,
+    backend: object,
 ) -> None:
     observed = (
         backend.device_path.casefold(),
@@ -636,18 +664,18 @@ def _verify_journal_backend(
 def restore_gpt_backup_to_virtual_disk(
     backup: PartitionTableBackup,
     expected_layout: PartitionLayout,
-    backend: SparseMemoryVirtualDisk,
+    backend: object,
     *,
     journal_store: InMemoryGPTJournalStore | FileGPTJournalStore,
 ) -> GPTRestoreTransactionResult:
-    """Restore a verified GPT backup to a sparse virtual disk with rollback.
+    """Restore verified GPT metadata on sparse memory or a disposable Windows VHDX.
 
-    The backend type is deliberately restricted to SparseMemoryVirtualDisk.
-    No physical-device backend or generic write callback is accepted here.
+    The backend type is an exact allowlist: SparseMemoryVirtualDisk or the
+    validated WindowsVHDXDiskBackend. Subclasses and arbitrary writers are refused.
     """
-    if type(backend) is not SparseMemoryVirtualDisk:
+    if not _is_supported_virtual_backend(backend):
         raise VirtualDiskOnlyError(
-            "GPT restore transactions are restricted to SparseMemoryVirtualDisk"
+            "GPT restore transactions accept only SparseMemoryVirtualDisk or the validated disposable Windows VHDX backend"
         )
     if type(journal_store) not in (InMemoryGPTJournalStore, FileGPTJournalStore):
         raise VirtualDiskOnlyError(
@@ -739,7 +767,7 @@ def restore_gpt_backup_to_virtual_disk(
                 written_extent_count=len(completed),
                 rollback_extent_count=0,
                 journal_state=journal.state,
-                physical_disk_write_attempted=backend.physical_disk_write_attempted,
+                **_backend_write_flags(backend),
             )
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
@@ -772,18 +800,18 @@ def restore_gpt_backup_to_virtual_disk(
                 written_extent_count=len(completed),
                 rollback_extent_count=len(attempted) - len(rollback_errors),
                 journal_state=journal.state,
-                physical_disk_write_attempted=backend.physical_disk_write_attempted,
+                **_backend_write_flags(backend),
             )
 
 
 def recover_interrupted_gpt_restore(
-    backend: SparseMemoryVirtualDisk,
+    backend: object,
     journal_store: InMemoryGPTJournalStore | FileGPTJournalStore,
 ) -> GPTRestoreTransactionResult:
-    """Roll an unresolved virtual-disk transaction back to its preimage."""
-    if type(backend) is not SparseMemoryVirtualDisk:
+    """Roll an unresolved supported virtual-disk transaction back to its preimage."""
+    if not _is_supported_virtual_backend(backend):
         raise VirtualDiskOnlyError(
-            "interrupted GPT recovery is restricted to SparseMemoryVirtualDisk"
+            "interrupted GPT recovery accepts only supported disposable virtual-disk backends"
         )
     if type(journal_store) not in (InMemoryGPTJournalStore, FileGPTJournalStore):
         raise VirtualDiskOnlyError(
@@ -826,5 +854,5 @@ def recover_interrupted_gpt_restore(
         written_extent_count=0,
         rollback_extent_count=restored,
         journal_state=journal.state,
-        physical_disk_write_attempted=backend.physical_disk_write_attempted,
+        **_backend_write_flags(backend),
     )
