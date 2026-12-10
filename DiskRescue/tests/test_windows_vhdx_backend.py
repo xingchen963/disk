@@ -1,3 +1,4 @@
+import ctypes
 import os
 import threading
 import unittest
@@ -110,6 +111,43 @@ class WindowsVHDXBackendSafetyTests(unittest.TestCase):
         with self.assertRaisesRegex(WindowsVHDXBackendError, "outside bounds"):
             backend.write_at(128 * 1024 * 1024 - 256, b"X" * 512)
         self.assertEqual(backend.write_log, [])
+
+    def test_post_write_fault_is_reported_after_full_virtual_write(self):
+        backend = self._backend_shell()
+        backend.size_bytes = 128 * 1024 * 1024
+        backend.logical_sector_size = 512
+        backend.allowed_write_extents = ((0, 512),)
+        backend.transaction_lock = threading.RLock()
+        backend._write_attempts = 0
+        backend.write_log = []
+        backend.fail_on_write_numbers = set()
+        backend.fail_after_write_numbers = {1}
+        backend._handle = 123
+        backend.physical_disk_write_attempted = False
+        backend.virtual_disk_write_attempted = False
+        backend.raw_device_write_attempted = False
+        backend._assert_live_identity = lambda: None
+
+        class FakeKernel32:
+            def __init__(self):
+                self.write_calls = 0
+
+            def SetFilePointerEx(self, handle, offset, position, move_method):
+                position._obj.value = offset.value
+                return 1
+
+            def WriteFile(self, handle, buffer, size, written, overlapped):
+                self.write_calls += 1
+                written._obj.value = size
+                return 1
+
+        backend._kernel32 = FakeKernel32()
+        with self.assertRaisesRegex(OSError, "post-write VHDX failure"):
+            backend.write_at(0, b"X" * 512)
+        self.assertEqual(backend._kernel32.write_calls, 1)
+        self.assertTrue(backend.virtual_disk_write_attempted)
+        self.assertTrue(backend.raw_device_write_attempted)
+        self.assertFalse(backend.physical_disk_write_attempted)
 
     def test_transaction_engine_accepts_only_exact_virtual_backend_types(self):
         memory = SparseMemoryVirtualDisk(
