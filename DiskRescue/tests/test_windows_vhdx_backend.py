@@ -21,6 +21,7 @@ from diskrescue.partition.windows_vhdx_backend import (
     WindowsVHDXBackendError,
     WindowsVHDXDiskBackend,
     _VOLUME_GUID_PATH,
+    _query_vhdx_volume_paths,
     _validate_private_vhdx_path,
 )
 
@@ -165,6 +166,42 @@ class WindowsVHDXBackendSafetyTests(unittest.TestCase):
         self.assertTrue(backend.virtual_disk_write_attempted)
         self.assertTrue(backend.raw_device_write_attempted)
         self.assertFalse(backend.physical_disk_write_attempted)
+
+    def test_volume_guid_path_is_resolved_and_normalized_from_windows_volume_record(self):
+        backend = self._backend_shell()
+        backend.image_path = Path(_record()["image_path"])
+        guid = r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}"
+        with patch(
+            "diskrescue.partition.windows_vhdx_backend._run_powershell_json",
+            return_value={
+                "disk_number": 7,
+                "partition_count": 1,
+                "volume_paths": [guid + "\\"],
+            },
+        ) as powershell:
+            result = _query_vhdx_volume_paths(
+                backend.image_path,
+                expected_disk_number=7,
+            )
+        self.assertEqual(result, (guid,))
+        command = powershell.call_args.args[0]
+        self.assertIn("Get-Volume -Partition $partition", command)
+        self.assertIn("$volumes[0].Path", command)
+
+    def test_volume_guid_path_mapping_rejects_another_disk_and_invalid_path(self):
+        guid = r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}"
+        with patch(
+            "diskrescue.partition.windows_vhdx_backend._run_powershell_json",
+            return_value={"disk_number": 8, "volume_paths": [guid]},
+        ):
+            with self.assertRaisesRegex(WindowsVHDXBackendError, "no longer map"):
+                _query_vhdx_volume_paths(Path(_record()["image_path"]), expected_disk_number=7)
+        with patch(
+            "diskrescue.partition.windows_vhdx_backend._run_powershell_json",
+            return_value={"disk_number": 7, "volume_paths": [r"\\.\C:"]},
+        ):
+            with self.assertRaisesRegex(WindowsVHDXBackendError, "invalid VHDX volume GUID"):
+                _query_vhdx_volume_paths(Path(_record()["image_path"]), expected_disk_number=7)
 
     def test_volume_guid_path_validation_is_strict(self):
         good = r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}"
