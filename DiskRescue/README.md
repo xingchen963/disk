@@ -119,17 +119,25 @@ identity twice, parses the GPT layout twice, reads the parser-identified
 partition-table metadata twice, and writes a SHA-256-protected metadata backup
 to a separate output path. It never writes to the physical test disk.
 
-Run from the DiskRescue directory in an elevated PowerShell window:
+Run from the DiskRescue directory in an elevated PowerShell window. First create a fresh backup on C: (the existing backup file is never overwritten):
 
 \`\`\`powershell
-python -m diskrescue.partition.hardware_test --output "C:\\Users\\$env:USERNAME\\Desktop\\Disk2-partition-table-backup.json"
+python -m diskrescue.partition.hardware_test --output "$env:USERPROFILE\\Desktop\\Disk2-partition-table-backup-v2.json" --serial BB3931010220
 \`\`\`
 
-The output file must be on a volume other than the test disk's mounted drive
-letters (currently F: and G:). The command refuses to overwrite an existing
-backup. A PASS result means the read-only identity, geometry, repeated-read,
-and backup-integrity checks passed; it does not mean that restore or physical
-partition-table writing has been tested.
+Then run the restore simulation against that saved backup:
+
+\`\`\`powershell
+python -m diskrescue.partition.hardware_test --simulate-backup "$env:USERPROFILE\\Desktop\\Disk2-partition-table-backup-v2.json"
+\`\`\`
+
+The simulation re-enumerates Disk 2 and re-reads its current GPT layout in
+read-only mode, then reconstructs the saved metadata only in a sparse
+in-memory virtual disk. The backup file must be outside the test disk's
+mounted volumes (currently F: and G:). A PASS result verifies the four GPT
+CRC32 values, protective MBR, primary/backup consistency, metadata extents,
+and recovered partition geometry. It does not write to the physical disk or
+prove that the physical disk can be restored or booted from.
 
 
 - After creating a partition-table metadata backup, DiskRescue reopens the exact destination file, deserializes it, rechecks every SHA-256 and manifest digest, and matches its device identity, layout fingerprint, and metadata extents against the freshly parsed disk. A failed read-back removes the incomplete file and reports a blocked test.
@@ -139,3 +147,6 @@ partition-table writing has been tested.
 ## GPT metadata restore simulation
 
 DiskRescue can reconstruct a GPT metadata backup onto a sparse in-memory virtual disk and run the production GPT parser over the reconstructed metadata. It verifies all four independent GPT CRC32 values, the protective MBR, primary/backup consistency, metadata extent locations, and recovered partition geometry/identifiers. A multi-terabyte virtual disk does not allocate its full capacity. The simulation does not open a physical disk or write to a physical device. It currently supports GPT only.
+
+
+- The hardware-validation module supports --simulate-backup with a saved backup path. It rechecks the current Disk 2 identity and GPT layout read-only, then runs the saved backup through the sparse in-memory GPT restore simulator. Use a newly generated backup created by the current code so the strict layout fingerprint matches the normalized mount-path model.

@@ -2,14 +2,17 @@ import copy
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from diskrescue.partition.transaction import capture_partition_table_backup
 from diskrescue.partition.hardware_test import (
     HardwareValidationError,
     TARGET_DISK_NUMBER,
     _verify_target_identity,
     build_verified_layout,
     run_read_only_physical_disk_test,
+    run_saved_backup_restore_simulation,
 )
 
 DISK_SIZE = 3_000_000_000_000
@@ -30,6 +33,8 @@ def inventory_row(**overrides):
         "BusType": "USB",
         "PartitionStyle": "GPT",
     }
+    row.setdefault("LogicalSectorSize", 512)
+    row.setdefault("PhysicalSectorSize", 4096)
     row.update(overrides)
     return row
 
@@ -386,6 +391,54 @@ class ReadOnlyPhysicalDiskRunnerTests(unittest.TestCase):
                     )
             self.assertFalse(destination.exists())
             self.assertTrue(raw.closed)
+
+    def test_saved_backup_is_revalidated_and_simulated_without_physical_writes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            destination = Path(folder) / "disk2-backup.json"
+            snapshot = layout_snapshot()
+            layout = build_verified_layout(snapshot)
+            backup = capture_partition_table_backup(
+                layout,
+                lambda offset, length: bytes([offset // SECTOR % 251]) * length,
+            )
+            destination.write_bytes(backup.to_bytes())
+
+            simulation = SimpleNamespace(
+                result="PASS",
+                passed=True,
+                blockers=(),
+                warnings=("synthetic simulation result",),
+                checks={"all_gpt_checks": True},
+                disk_size_bytes=DISK_SIZE,
+                restored_extent_count=5,
+                restored_metadata_bytes=34304,
+                restored_partitions=({"number": 1, "start_bytes": MIB, "size_bytes": 100 * MIB},),
+                parser_style="GPT",
+                physical_disk_write_attempted=False,
+                backend="sparse in-memory virtual disk",
+            )
+            with patch(
+                "diskrescue.partition.hardware_test.simulate_gpt_backup_restore",
+                return_value=simulation,
+            ) as simulate:
+                report = run_saved_backup_restore_simulation(
+                    destination,
+                    inventory_reader=lambda: [inventory_row()],
+                    layout_reader=lambda **kwargs: copy.deepcopy(snapshot),
+                )
+
+            self.assertEqual(report["result"], "PASS")
+            self.assertEqual(report["test_mode"], "IN_MEMORY_RESTORE_SIMULATION")
+            self.assertEqual(report["restored_metadata_bytes"], 34304)
+            self.assertTrue(report["checks"]["all_gpt_checks"])
+            self.assertFalse(report["physical_disk_write_attempted"])
+            self.assertEqual(len(report["restored_partitions"]), 1)
+            simulate.assert_called_once()
+            self.assertEqual(simulate.call_args.args[0], backup)
+            self.assertEqual(
+                simulate.call_args.args[1].layout_fingerprint,
+                layout.layout_fingerprint,
+            )
 
     def test_refuses_to_overwrite_an_existing_backup_file(self):
         with tempfile.TemporaryDirectory() as folder:

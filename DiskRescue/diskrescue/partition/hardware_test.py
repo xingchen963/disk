@@ -23,6 +23,7 @@ from .models import (
     PartitionRole,
     PartitionTableType,
 )
+from .recovery_simulation import simulate_gpt_backup_restore
 from .transaction import (
     PartitionTableBackup,
     TransactionSafetyError,
@@ -480,36 +481,150 @@ def run_read_only_physical_disk_test(
     }
 
 
+
+def run_saved_backup_restore_simulation(
+    backup_path: str | os.PathLike[str],
+    *,
+    inventory_reader: Callable[[], list[dict[str, Any]]] = list_windows_disks,
+    layout_reader: Callable[..., dict[str, Any]] = get_disk_layout,
+) -> dict[str, Any]:
+    """Revalidate Disk 2 and simulate its saved GPT backup on sparse memory only."""
+    source = Path(backup_path).expanduser()
+    if not source.is_absolute():
+        raise HardwareValidationError("备份文件路径必须是绝对路径。")
+    if os.name == "nt" and not source.drive:
+        raise HardwareValidationError("备份文件必须位于具有明确盘符的卷。")
+
+    try:
+        backup = PartitionTableBackup.from_bytes(source.read_bytes())
+    except OSError as exc:
+        raise HardwareValidationError(f"无法读取分区表备份文件：{exc}") from exc
+
+    if not backup.serial.strip():
+        raise HardwareValidationError("备份缺少磁盘序列号，无法确认其来源设备。")
+    if backup.device_path.strip().casefold() != fr"\\.\PhysicalDrive{TARGET_DISK_NUMBER}".casefold():
+        raise HardwareValidationError("备份设备路径不是指定的 Windows 磁盘 2。")
+
+    inventory = inventory_reader()
+    matches = [
+        row for row in inventory
+        if int(row.get("Number", -1)) == TARGET_DISK_NUMBER
+    ]
+    if len(matches) != 1:
+        raise HardwareValidationError("Windows 磁盘清单中没有唯一的磁盘 2。")
+    current = matches[0]
+    model = str(current.get("FriendlyName") or current.get("Model") or "")
+    serial = str(current.get("SerialNumber") or "")
+    size_bytes = int(current.get("Size") or 0)
+    bus_type = str(current.get("BusType") or "")
+    style = str(current.get("PartitionStyle") or "")
+    _verify_target_identity(
+        TARGET_DISK_NUMBER,
+        model,
+        serial,
+        size_bytes,
+        bus_type,
+        style,
+        expected_serial=backup.serial,
+    )
+    if _normalized_token(model) != _normalized_token(backup.model):
+        raise HardwareValidationError("当前磁盘型号与备份记录不一致。")
+    if size_bytes != backup.disk_size_bytes:
+        raise HardwareValidationError("当前磁盘容量与备份记录不一致。")
+    if int(current.get("LogicalSectorSize") or 0) != backup.logical_sector_size:
+        raise HardwareValidationError("当前磁盘逻辑扇区大小与备份记录不一致。")
+    if int(current.get("PhysicalSectorSize") or 0) != backup.physical_sector_size:
+        raise HardwareValidationError("当前磁盘物理扇区大小与备份记录不一致。")
+
+    snapshot = layout_reader(
+        serial=serial,
+        model=model,
+        capacity_bytes=size_bytes,
+        disk_number=TARGET_DISK_NUMBER,
+    )
+    if snapshot.get("error"):
+        raise HardwareValidationError("重新读取当前分区表失败：" + str(snapshot["error"]))
+    layout = build_verified_layout(snapshot)
+
+    mounted_letters = {
+        str(row.get("DriveLetter") or "").strip().rstrip(":").upper()
+        for row in snapshot.get("partitions") or []
+        if str(row.get("DriveLetter") or "").strip()
+    }
+    backup_drive = source.drive.rstrip(":").upper()
+    if backup_drive and backup_drive in mounted_letters:
+        raise HardwareValidationError(
+            f"备份文件位于测试盘自身的挂载卷 {backup_drive}:，拒绝将其作为外部备份使用。"
+        )
+
+    result = simulate_gpt_backup_restore(backup, layout)
+    return {
+        "result": result.result,
+        "test_mode": "IN_MEMORY_RESTORE_SIMULATION",
+        "physical_disk_number": TARGET_DISK_NUMBER,
+        "device_path": layout.disk.device_path,
+        "model": layout.disk.model,
+        "serial": layout.disk.serial,
+        "backup_path": str(source),
+        "partition_table": backup.table_type,
+        "disk_size_bytes": result.disk_size_bytes,
+        "virtual_backend": result.backend,
+        "restored_extent_count": result.restored_extent_count,
+        "restored_metadata_bytes": result.restored_metadata_bytes,
+        "checks": result.checks,
+        "blockers": list(result.blockers),
+        "warnings": list(result.warnings),
+        "restored_partitions": list(result.restored_partitions),
+        "physical_disk_write_attempted": result.physical_disk_write_attempted,
+        "notes": [
+            "The live physical disk was re-enumerated and its current layout was read-only revalidated.",
+            "Backup metadata was reconstructed only in a sparse in-memory virtual disk.",
+            "No partition-table metadata was written to the physical test disk.",
+        ],
+    }
+
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="DiskRescue read-only validation for Disk 2 ST3000DM001-1ER166."
+        description="DiskRescue read-only validation and in-memory GPT restore simulation for Disk 2."
     )
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument(
         "--output",
-        required=True,
-        help="Absolute path for the metadata backup file; choose a drive other than the test disk.",
+        help="Create a read-only metadata backup at this absolute path on a volume other than the test disk.",
+    )
+    modes.add_argument(
+        "--simulate-backup",
+        help="Revalidate Disk 2 and simulate this saved GPT backup on a sparse in-memory virtual disk.",
     )
     parser.add_argument(
         "--serial",
         default="",
-        help="Optional exact disk serial number; use it to add a second identity check.",
+        help="Optional exact disk serial number; applies only when creating a backup with --output.",
     )
     args = parser.parse_args()
     try:
-        report = run_read_only_physical_disk_test(
-            output_path=args.output,
-            expected_serial=args.serial,
-        )
+        if args.output:
+            report = run_read_only_physical_disk_test(
+                output_path=args.output,
+                expected_serial=args.serial,
+            )
+        else:
+            report = run_saved_backup_restore_simulation(args.simulate_backup)
     except (HardwareValidationError, TransactionSafetyError, OSError, ValueError) as exc:
         print(json.dumps({
             "result": "BLOCKED",
-            "test_mode": "READ_ONLY",
+            "test_mode": (
+                "IN_MEMORY_RESTORE_SIMULATION"
+                if args.simulate_backup else "READ_ONLY"
+            ),
             "physical_disk_write_attempted": False,
             "error": str(exc),
         }, ensure_ascii=False, indent=2))
         return 2
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    return 0
+    return 0 if report.get("result") == "PASS" else 2
 
 
 if __name__ == "__main__":
