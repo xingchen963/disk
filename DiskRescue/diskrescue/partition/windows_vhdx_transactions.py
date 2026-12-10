@@ -167,7 +167,10 @@ def _layout_from_vhdx_backend(backend: WindowsVHDXDiskBackend) -> PartitionLayou
     ]
     metadata_extents = [
         FreeExtent(int(item["start_bytes"]), int(item["size_bytes"]))
-        for item in metadata.get("metadata_extents") or []
+        for item in sorted(
+            metadata.get("metadata_extents") or [],
+            key=lambda item: (int(item["start_bytes"]), int(item["size_bytes"])),
+        )
     ]
     layout = PartitionLayout(
         disk=disk,
