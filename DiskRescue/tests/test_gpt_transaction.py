@@ -189,8 +189,9 @@ class GPTVirtualTransactionTests(unittest.TestCase):
 
     def test_restore_commits_in_backup_first_primary_second_pmbr_last_order(self):
         backend = _make_backend(self.layout, self.backup)
+        store = InMemoryGPTJournalStore()
         result = restore_gpt_backup_to_virtual_disk(
-            self.backup, self.layout, backend
+            self.backup, self.layout, backend, journal_store=store
         )
 
         expected_order = (
@@ -227,7 +228,8 @@ class GPTVirtualTransactionTests(unittest.TestCase):
             for item in self.backup.extents
         }
         result = restore_gpt_backup_to_virtual_disk(
-            self.backup, self.layout, backend
+            self.backup, self.layout, backend,
+            journal_store=InMemoryGPTJournalStore(),
         )
 
         self.assertEqual(result.status, JOURNAL_ROLLED_BACK)
@@ -277,7 +279,8 @@ class GPTVirtualTransactionTests(unittest.TestCase):
     def test_physical_or_unrecognized_backend_is_rejected_before_any_write(self):
         with self.assertRaises(VirtualDiskOnlyError):
             restore_gpt_backup_to_virtual_disk(
-                self.backup, self.layout, object()
+                self.backup, self.layout, object(),
+                journal_store=InMemoryGPTJournalStore(),
             )
 
     def test_virtual_disk_identity_mismatch_is_rejected_before_any_write(self):
@@ -291,7 +294,8 @@ class GPTVirtualTransactionTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "identity or geometry"):
             restore_gpt_backup_to_virtual_disk(
-                self.backup, self.layout, backend
+                self.backup, self.layout, backend,
+                journal_store=InMemoryGPTJournalStore(),
             )
         self.assertEqual(backend.write_log, [])
 
