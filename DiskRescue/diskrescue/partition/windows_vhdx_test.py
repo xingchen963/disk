@@ -390,7 +390,11 @@ def run_windows_vhdx_integration_test(
     if not _is_admin():
         raise WindowsVHDXTestError("run this opt-in integration test from an elevated PowerShell window")
     size = _validate_size_mib(size_mib)
-    workspace_root = Path(tempfile.gettempdir()).resolve()
+    system_root = os.environ.get("SystemRoot", "")
+    if not system_root:
+        raise WindowsVHDXTestError("Windows SystemRoot is unavailable; cannot choose a trusted VHDX workspace")
+    workspace_root = (Path(system_root) / "Temp").resolve()
+    workspace_root.mkdir(parents=True, exist_ok=True)
     host_record = _host_volume_for_path(workspace_root)
     if str(host_record.get("serial_number") or "").casefold() == PROTECTED_TEST_DISK_SERIAL.casefold():
         raise WindowsVHDXTestError("VHDX workspace is on the protected physical test disk")
@@ -470,7 +474,7 @@ def run_windows_vhdx_integration_test(
             try:
                 image_path.unlink(missing_ok=True)
                 script_path.unlink(missing_ok=True)
-                workspace.rmdir()
+                shutil.rmtree(workspace)
                 report["cleanup"]["image_deleted"] = not image_path.exists()
             except OSError as exc:
                 report["cleanup"]["delete_error"] = str(exc)
