@@ -12,7 +12,7 @@ import os
 import subprocess
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .gpt_transaction import (
     JOURNAL_COMMITTED,
@@ -47,11 +47,16 @@ def _run_powershell(command: str) -> dict[str, Any]:
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startupinfo.wShowWindow = subprocess.SW_HIDE
+    wrapped_command = (
+        "$ErrorActionPreference = 'Stop'; "
+        "try { " + command + " } "
+        "catch { [Console]::Error.WriteLine($_.ToString()); exit 1 }"
+    )
     proc = subprocess.run(
         [
             "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive",
             "-ExecutionPolicy", "Bypass", "-Command",
-            "$ErrorActionPreference = 'Stop'; " + command,
+            wrapped_command,
         ],
         capture_output=True,
         text=True,
@@ -66,15 +71,28 @@ def _run_powershell(command: str) -> dict[str, Any]:
         detail = proc.stderr.strip() or proc.stdout.strip() or (
             f"PowerShell exit code {proc.returncode}"
         )
-        raise WindowsVHDXTransactionTestError(detail)
+        raise WindowsVHDXTransactionTestError(
+            f"PowerShell command failed (exit {proc.returncode}): {detail}"
+        )
+
+    output = (proc.stdout or "").strip().lstrip("\\ufeff")
+    if not output:
+        detail = proc.stderr.strip() or "PowerShell returned empty stdout"
+        raise WindowsVHDXTransactionTestError(
+            f"Windows returned no volume-detach confirmation: {detail}"
+        )
     try:
-        value = json.loads(proc.stdout or "null")
+        value = json.loads(output)
     except json.JSONDecodeError as exc:
         raise WindowsVHDXTransactionTestError(
-            f"Windows returned invalid volume-detach JSON: {exc}"
+            f"Windows returned invalid volume-detach JSON: {exc}; "
+            f"stdout={output[-1200:]!r}; stderr={proc.stderr.strip()[-1200:]!r}"
         ) from exc
     if not isinstance(value, dict):
-        raise WindowsVHDXTransactionTestError("Windows returned no volume-detach confirmation")
+        raise WindowsVHDXTransactionTestError(
+            "Windows returned no volume-detach confirmation; "
+            f"JSON type={type(value).__name__}, value={value!r}"
+        )
     return value
 
 
@@ -354,6 +372,7 @@ def run_vhdx_gpt_transaction_integration(
     expected_size_bytes: int,
     drive_letter: str,
     workspace: str | os.PathLike[str],
+    on_write_phase_started: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Commit, rollback, and fresh-instance journal recovery on one disposable VHDX."""
     image = Path(image_path).resolve(strict=True)
@@ -392,6 +411,8 @@ def run_vhdx_gpt_transaction_integration(
         if any(len(data) != size for (_, size), data in baseline.items()):
             raise WindowsVHDXTransactionTestError("VHDX returned a short GPT preimage read")
         commit_journal = FileGPTJournalStore(workspace_path / "commit-journal.json")
+        if on_write_phase_started is not None:
+            on_write_phase_started()
         _damage_only_unused_pmbr_disk_signature(baseline_backend)
         committed = restore_gpt_backup_to_virtual_disk(
             backup,
