@@ -57,6 +57,7 @@ class WindowsVHDXBackendSafetyTests(unittest.TestCase):
         backend.volume_lock_acquired = False
         backend.volume_dismount_completed = False
         backend.disk_handle_exclusive = False
+        backend.post_lock_gpt_verified = False
         backend.volume_unlock_errors = []
         return backend
 
@@ -351,6 +352,7 @@ class WindowsVHDXBackendSafetyTests(unittest.TestCase):
             return_value={"metadata": metadata, "partitions": []},
         ) as parser:
             backend._validate_locked_gpt_snapshot()
+        self.assertTrue(backend.post_lock_gpt_verified)
         parser.assert_called_once_with(
             backend, backend.logical_sector_size, backend.size_bytes
         )
