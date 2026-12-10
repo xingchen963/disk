@@ -35,7 +35,7 @@ JOURNAL_RECOVERY_REQUIRED = "RECOVERY_REQUIRED"
 
 
 class VirtualDiskOnlyError(TransactionSafetyError):
-    """Raised when a transaction is not targeting the in-memory test backend."""
+    """Raised when a transaction targets anything outside the virtual-disk allowlist."""
 
 
 class SparseMemoryVirtualDisk:
@@ -637,7 +637,7 @@ def _post_write_checks(
 
 def _verify_journal_backend(
     journal: GPTRestoreJournal,
-    backend: SparseMemoryVirtualDisk,
+    backend: object,
 ) -> None:
     observed = (
         backend.device_path.casefold(),
