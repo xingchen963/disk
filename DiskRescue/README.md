@@ -184,3 +184,10 @@ It has no parameter for a physical disk number or an existing VHDX path.
 It refuses to use a USB host volume or the designated 3 TB test disk as the
 image workspace. This is a Windows storage-stack integration test; it does
 not yet exercise the DiskRescue GPT transaction writer against VHDX.
+
+
+**Host-volume I/O note:** the VHDX container is an ordinary file on the
+Windows system temporary volume, so that host volume receives normal file
+writes. The test does not open a raw write handle to any PhysicalDrive; all
+GPT/NTFS block operations target the newly created File Backed Virtual disk.
+The designated 3 TB USB test disk is excluded by serial and bus-type checks.
