@@ -461,12 +461,16 @@ def run_windows_vhdx_integration_test(
         # exclusive raw-device handle before exercising the GPT transaction engine.
         from .windows_vhdx_transactions import run_vhdx_gpt_transaction_integration
 
-        report["gpt_transactions_started"] = True
+        def _mark_gpt_write_phase_started() -> None:
+            report["gpt_transactions_started"] = True
+
+        report["gpt_transactions_invoked"] = True
         transactions = run_vhdx_gpt_transaction_integration(
             image_path,
             expected_size_bytes=expected_size,
             drive_letter=formatted["drive_letter"],
             workspace=workspace,
+            on_write_phase_started=_mark_gpt_write_phase_started,
         )
         report["gpt_transactions"] = transactions
         report["checks"] = {
@@ -513,8 +517,8 @@ def run_windows_vhdx_integration_test(
                     (report.get("gpt_transactions") or {}).get("result") == "PASS"
                 )
                 if transaction_started and not transaction_passed:
-                    # Preserve the VHDX together with any unresolved WAL.
-                    # Deleting the image would make recovery impossible.
+                    # The write phase was entered; preserve the image and WAL
+                    # because a failed transaction may require manual recovery.
                     report["cleanup"]["retained_for_recovery"] = True
                     report["cleanup"]["retained_path"] = str(workspace)
                 else:
