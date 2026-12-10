@@ -13,6 +13,11 @@ from .recovery_simulation import (
     GPTRecoverySimulationError, GPTRecoverySimulationResult,
     simulate_gpt_backup_restore,
 )
+from .gpt_transaction import (
+    GPTRestoreJournal, GPTRestoreTransactionResult, InMemoryGPTJournalStore,
+    SparseMemoryVirtualDisk, VirtualDiskOnlyError,
+    recover_interrupted_gpt_restore, restore_gpt_backup_to_virtual_disk,
+)
 from .transaction import (
     BackupExtent, PartitionTableBackup, TransactionPreflight, TransactionSafetyError,
     capture_partition_table_backup, verify_backup_matches_layout,
@@ -20,12 +25,18 @@ from .transaction import (
 )
 
 __all__ = [
-    "BackupExtent", "DiskIdentity", "GPTRecoverySimulationError", "GPTRecoverySimulationResult", "FilesystemCapabilities", "FreeExtent", "OperationQueue", "OperationStatus",
+    "BackupExtent", "DiskIdentity", "GPTRecoverySimulationError",
+    "GPTRecoverySimulationResult", "GPTRestoreJournal",
+    "GPTRestoreTransactionResult", "FilesystemCapabilities", "FreeExtent",
+    "InMemoryGPTJournalStore", "OperationQueue", "OperationStatus",
     "OperationType", "Partition", "PartitionLayout", "PartitionRole",
-    "PartitionTableBackup", "PartitionTableType", "PlanResult", "PlannedOperation",
-    "TransactionPreflight", "TransactionSafetyError",
-    "calculate_free_extents", "capture_partition_table_backup", "simulate_gpt_backup_restore", "get_filesystem_capabilities",
-    "validate_layout", "verify_backup_matches_layout", "verify_transaction_preflight",
-    "plan_copy", "plan_create",
+    "PartitionTableBackup", "PartitionTableType", "PlanResult",
+    "PlannedOperation", "SparseMemoryVirtualDisk", "TransactionPreflight",
+    "TransactionSafetyError", "VirtualDiskOnlyError",
+    "calculate_free_extents", "capture_partition_table_backup",
+    "get_filesystem_capabilities", "recover_interrupted_gpt_restore",
+    "restore_gpt_backup_to_virtual_disk", "simulate_gpt_backup_restore",
+    "validate_layout", "verify_backup_matches_layout",
+    "verify_transaction_preflight", "plan_copy", "plan_create",
     "plan_delete", "plan_merge", "plan_resize", "plan_split",
 ]
