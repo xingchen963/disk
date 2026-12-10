@@ -330,8 +330,8 @@ def run_read_only_physical_disk_test(
 
     raw_disk = raw_disk_factory(TARGET_DISK_NUMBER)
     if getattr(raw_disk, "handle", None) is None:
-        error = getattr(raw_disk, "error", "") or "无法只读打开物理磁盘。"
-        raise HardwareValidationError(str(error))
+        error = getattr(raw_disk, "error", "") or "Windows 未返回底层错误详情。"
+        raise HardwareValidationError(f"无法只读打开物理磁盘：{error}")
 
     try:
         backup = capture_partition_table_backup(layout, raw_disk.read)
