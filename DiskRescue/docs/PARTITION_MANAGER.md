@@ -232,3 +232,16 @@
 - 测试通过创建新的 FileGPTJournalStore 对象重新载入未完成事务，模拟原进程内对象丢失后，再使用写前镜像恢复原始虚拟磁盘状态。
 - 文件型日志目前仍是事务测试设施，不会连接 Windows PhysicalDrive；不得把文件 fsync/原子替换等同于所有存储硬件上的断电安全证明。
 - 下一步需验证 Windows VHD/VHDX 文件作为可丢弃测试介质的创建、挂载、原始读写和卸载流程，并加入设备身份绑定、独占访问、异常退出后的再次挂载恢复验证。
+
+
+## 阶段 5.7：一次性 Windows VHDX 集成测试入口
+
+- 新增显式 opt-in 命令：`python -m diskrescue.partition.windows_vhdx_test --confirm-vhdx-only`。需要管理员 PowerShell；测试容量默认为 128 MiB，可限制在 64–512 MiB。
+- 入口不接受磁盘编号、PhysicalDrive 路径或用户指定的现有镜像文件；每次都在系统临时目录中新建随机子目录和全新 VHDX，避免覆盖已有镜像。
+- 创建前核验临时目录所在卷是本地固定 NTFS/ReFS 卷，要求 Windows 返回明确总线类型，排除 USB 总线和序列号为 BB3931010220 的指定 3 TB 实机测试盘。
+- 通过 DiskPart 创建并挂载 VHDX，再由 `Get-DiskImage -ImagePath` 与 `Get-Disk` 的关联确认镜像路径、唯一磁盘映射、File Backed Virtual 总线、容量和非启动/系统盘身份。任何条件不符都在初始化前阻断。
+- 仅对本次新建且身份复验通过的 VHDX 执行 GPT 初始化、创建一个测试分区和 NTFS 快速格式化；随后向该卷写入随机测试文件、flush、读回并校验 SHA-256。
+- 通过只读原始扇区读取器重新解析挂载后的 GPT，验证主/备 Header CRC32、主/备分区项数组 CRC32、保护 MBR、主备一致性和几何。
+- finally 清理路径先卸载镜像，再删除本次唯一生成的 VHDX 和临时脚本；若卸载无法确认或删除失败，报告阻断并保留文件路径供人工检查，绝不尝试清理其他磁盘。
+- 单元测试只覆盖身份门禁、大小边界、DiskPart 脚本生成和明确 opt-in；真实挂载/格式化/文件 I/O 仅由用户在本机管理员 PowerShell 中显式启动。
+- 此入口验证 Windows VHDX 与 GPT/NTFS 的集成，不调用 DiskRescue GPT 事务写入器，也不等同于 VHDX 原始事务回滚测试。物理磁盘写入仍未开放；下一步才把事务写入后端专门绑定到本测试创建的 VHDX，并验证异常退出和重新挂载后的日志恢复。
