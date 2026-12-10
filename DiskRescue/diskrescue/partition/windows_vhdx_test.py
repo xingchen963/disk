@@ -451,6 +451,19 @@ def run_windows_vhdx_integration_test(
         )
         raw_gpt = _verify_raw_gpt(post_format_record)
         report["raw_gpt"] = raw_gpt
+
+        # Stage 5.8 exercises the production GPT transaction engine against
+        # this one newly-created VHDX. The helper removes the temporary volume
+        # access path before opening the strictly allowlisted raw VHDX backend.
+        from .windows_vhdx_transactions import run_vhdx_gpt_transaction_integration
+
+        transactions = run_vhdx_gpt_transaction_integration(
+            image_path,
+            expected_size_bytes=expected_size,
+            drive_letter=formatted["drive_letter"],
+            workspace=workspace,
+        )
+        report["gpt_transactions"] = transactions
         report["checks"] = {
             "new_vhdx_created_and_attached": True,
             "exact_vhdx_identity_verified": True,
@@ -460,6 +473,11 @@ def run_windows_vhdx_integration_test(
             "ntfs_volume_formatted": True,
             "file_write_flush_readback_sha256": bool(file_io["readback_verified"]),
             **raw_gpt["checks"],
+            "gpt_transaction_commit": transactions["commit"]["status"] == "COMMITTED",
+            "gpt_transaction_rollback": transactions["rollback"]["status"] == "ROLLED_BACK",
+            "gpt_interrupted_recovery": transactions["interrupted_recovery"]["recovery_status"] == "ROLLED_BACK",
+            "gpt_final_restore": transactions["final_restore"]["status"] == "COMMITTED",
+            "gpt_transaction_write_ranges_restricted": transactions["allowed_write_extent_count"] == 5,
         }
         if not all(report["checks"].values()):
             raise WindowsVHDXTestError("one or more VHDX integration checks failed")
@@ -481,15 +499,26 @@ def run_windows_vhdx_integration_test(
             try:
                 image_path.unlink(missing_ok=True)
                 script_path.unlink(missing_ok=True)
+                if (report.get("gpt_transactions") or {}).get("result") == "PASS":
+                    # Transaction journals are retained on any failed or
+                    # recovery-required run for manual inspection.
+                    for journal_name in (
+                        "commit-journal.json",
+                        "rollback-journal.json",
+                        "interrupted-journal.json",
+                        "final-restore-journal.json",
+                    ):
+                        (workspace / journal_name).unlink(missing_ok=True)
                 workspace.rmdir()
                 report["cleanup"]["image_deleted"] = not image_path.exists()
             except OSError as exc:
                 report["cleanup"]["delete_error"] = str(exc)
 
     report["notes"] = [
-        "The host volume receives ordinary file-system writes for the new VHDX container.",
-        "GPT initialization, NTFS formatting, and test-file I/O target only the newly created File Backed Virtual disk.",
-        "No raw PhysicalDrive write handle is opened; the protected 3 TB USB disk is excluded by serial and USB-bus checks.",
+        "The host volume receives ordinary file-system writes for the new VHDX container and transaction journals.",
+        "GPT initialization, NTFS formatting, file I/O, and GPT transaction tests target only the newly created File Backed Virtual disk.",
+        "Stage 5.8 opens a raw device handle only after resolving the exact generated VHDX path to File Backed Virtual; writes are restricted to five verified GPT metadata extents.",
+        "The protected 3 TB USB disk is excluded by serial and USB-bus checks. No physical hardware disk is opened for writing.",
     ]
     if not report["cleanup"]["detached"]:
         report["result"] = "BLOCKED"
