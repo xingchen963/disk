@@ -125,13 +125,17 @@ def calculate_partition_segment_positions(
     result = []
     for part in partitions:
         try:
-            start = max(0, int(part.get("Offset") or 0))
+            raw_start = int(part.get("Offset") or 0)
             size = max(0, int(part.get("Size") or 0))
         except (AttributeError, TypeError, ValueError):
             result.append((0, 0))
             continue
-        end = min(total, start + size)
-        start = min(start, total)
+        # Clip the original half-open extent before converting to pixels.
+        # Clipping the start first would incorrectly extend a partition whose
+        # raw start is negative (for example [-100, 100) becoming [0, 200)).
+        raw_end = raw_start + size
+        start = max(0, min(raw_start, total))
+        end = max(0, min(raw_end, total))
         left = int(width * start / total + 0.5)
         right = int(width * end / total + 0.5)
         result.append((left, max(0, right - left)))
