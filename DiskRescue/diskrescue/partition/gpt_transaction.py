@@ -391,7 +391,7 @@ def restore_gpt_backup_to_virtual_disk(
     expected_layout: PartitionLayout,
     backend: SparseMemoryVirtualDisk,
     *,
-    journal_store: InMemoryGPTJournalStore | None = None,
+    journal_store: InMemoryGPTJournalStore,
 ) -> GPTRestoreTransactionResult:
     """Restore a verified GPT backup to a sparse virtual disk with rollback.
 
@@ -402,11 +402,11 @@ def restore_gpt_backup_to_virtual_disk(
         raise VirtualDiskOnlyError(
             "GPT restore transactions are restricted to SparseMemoryVirtualDisk"
         )
-    if type(journal_store) not in (InMemoryGPTJournalStore, type(None)):
+    if type(journal_store) is not InMemoryGPTJournalStore:
         raise VirtualDiskOnlyError(
-            "this transaction implementation accepts only an in-memory test journal"
+            "this transaction implementation requires an explicit in-memory test journal"
         )
-    store = journal_store or InMemoryGPTJournalStore()
+    store = journal_store
 
     if not isinstance(backup, PartitionTableBackup):
         raise TransactionSafetyError("a parsed GPT metadata backup is required")
