@@ -1,7 +1,7 @@
 """Strict writer for newly-created, disposable Windows VHDX test disks only.
 
 This module is deliberately not a general PhysicalDrive abstraction. Its only
-accepted target is a VHDX created in DiskRescue's private SystemRoot\Temp
+accepted target is a VHDX created in DiskRescue's private SystemRoot\\Temp
 workspace and re-identified through Get-DiskImage on every write.
 """
 from __future__ import annotations
@@ -53,11 +53,16 @@ def _run_powershell_json(command: str) -> dict[str, Any]:
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startupinfo.wShowWindow = subprocess.SW_HIDE
+    wrapped_command = (
+        "$ErrorActionPreference = 'Stop'; "
+        "try { " + command + " } "
+        "catch { [Console]::Error.WriteLine($_.ToString()); exit 1 }"
+    )
     proc = subprocess.run(
         [
             "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive",
             "-ExecutionPolicy", "Bypass", "-Command",
-            "$ErrorActionPreference = 'Stop'; " + command,
+            wrapped_command,
         ],
         capture_output=True,
         text=True,
@@ -73,14 +78,24 @@ def _run_powershell_json(command: str) -> dict[str, Any]:
             f"PowerShell exit code {proc.returncode}"
         )
         raise WindowsVHDXBackendError(detail)
+    output = (proc.stdout or "").strip().lstrip("\ufeff")
+    if not output:
+        detail = proc.stderr.strip() or "PowerShell returned empty stdout"
+        raise WindowsVHDXBackendError(
+            f"Windows returned no VHDX identity JSON: {detail}"
+        )
     try:
-        value = json.loads(proc.stdout or "null")
+        value = json.loads(output)
     except json.JSONDecodeError as exc:
         raise WindowsVHDXBackendError(
-            f"Windows returned invalid VHDX identity JSON: {exc}"
+            f"Windows returned invalid VHDX identity JSON: {exc}; "
+            f"stdout={output[-1200:]!r}; stderr={proc.stderr.strip()[-1200:]!r}"
         ) from exc
     if not isinstance(value, dict):
-        raise WindowsVHDXBackendError("Windows returned no unique VHDX disk identity")
+        raise WindowsVHDXBackendError(
+            "Windows returned no unique VHDX disk identity; "
+            f"JSON type={type(value).__name__}, value={value!r}"
+        )
     return value
 
 
