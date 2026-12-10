@@ -124,6 +124,13 @@ class WindowsVHDXTestSafetyTests(unittest.TestCase):
         with self.assertRaisesRegex(WindowsVHDXTestError, "explicit opt-in"):
             run_windows_vhdx_integration_test(confirmed_vhdx_only=False)
 
+    def test_gpt_transaction_writes_require_a_separate_explicit_opt_in(self):
+        with self.assertRaisesRegex(WindowsVHDXTestError, "GPT transaction opt-in"):
+            run_windows_vhdx_integration_test(
+                confirmed_vhdx_only=True,
+                confirmed_gpt_transaction_vhdx_only=False,
+            )
+
     def test_powershell_literal_escaping(self):
         self.assertEqual(_ps_quote("O'Brien"), "'O''Brien'")
 
