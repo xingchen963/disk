@@ -260,6 +260,11 @@ class PartitionMap(QWidget):
                 action = menu.addAction(label)
                 action.setEnabled(False)
                 action.setToolTip(f"暂不可用：{reason}")
+        self._exec_context_menu(menu, global_position)
+
+    @staticmethod
+    def _exec_context_menu(menu, global_position):
+        """Execute a context menu; isolated so headless tests never open UI."""
         menu.exec(global_position)
 
     @classmethod
