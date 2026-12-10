@@ -192,6 +192,7 @@ class WindowsVHDXDiskBackend:
         *,
         expected_size_bytes: int,
         fail_on_write_numbers: tuple[int, ...] | set[int] = (),
+        fail_after_write_numbers: tuple[int, ...] | set[int] = (),
     ) -> None:
         self.image_path = _validate_private_vhdx_path(image_path)
         self.expected_size_bytes = int(expected_size_bytes)
@@ -224,6 +225,9 @@ class WindowsVHDXDiskBackend:
         self.write_log: list[tuple[int, int]] = []
         self.flush_count = 0
         self.fail_on_write_numbers = {int(item) for item in fail_on_write_numbers}
+        self.fail_after_write_numbers = {
+            int(item) for item in fail_after_write_numbers
+        }
         self._write_attempts = 0
         self._handle = None
         self._kernel32 = None
@@ -487,6 +491,13 @@ class WindowsVHDXDiskBackend:
             if int(written.value) != len(payload):
                 raise WindowsVHDXBackendError(
                     f"short VHDX metadata write: expected {len(payload)}, got {written.value}"
+                )
+            # Model an uncertain completion: Windows accepted the full write,
+            # but the caller receives an error before transaction read-back.
+            # The transaction must assume the extent changed and roll it back.
+            if self._write_attempts in self.fail_after_write_numbers:
+                raise OSError(
+                    f"injected post-write VHDX failure #{self._write_attempts}"
                 )
 
     def flush(self) -> None:
