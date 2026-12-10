@@ -14,8 +14,8 @@ from .recovery_simulation import (
     simulate_gpt_backup_restore,
 )
 from .gpt_transaction import (
-    GPTRestoreJournal, GPTRestoreTransactionResult, InMemoryGPTJournalStore,
-    SparseMemoryVirtualDisk, VirtualDiskOnlyError,
+    FileGPTJournalStore, GPTRestoreJournal, GPTRestoreTransactionResult,
+    InMemoryGPTJournalStore, SparseMemoryVirtualDisk, VirtualDiskOnlyError,
     recover_interrupted_gpt_restore, restore_gpt_backup_to_virtual_disk,
 )
 from .transaction import (
@@ -28,7 +28,7 @@ __all__ = [
     "BackupExtent", "DiskIdentity", "GPTRecoverySimulationError",
     "GPTRecoverySimulationResult", "GPTRestoreJournal",
     "GPTRestoreTransactionResult", "FilesystemCapabilities", "FreeExtent",
-    "InMemoryGPTJournalStore", "OperationQueue", "OperationStatus",
+    "FileGPTJournalStore", "InMemoryGPTJournalStore", "OperationQueue", "OperationStatus",
     "OperationType", "Partition", "PartitionLayout", "PartitionRole",
     "PartitionTableBackup", "PartitionTableType", "PlanResult",
     "PlannedOperation", "SparseMemoryVirtualDisk", "TransactionPreflight",
