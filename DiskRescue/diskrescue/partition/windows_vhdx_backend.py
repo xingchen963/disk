@@ -355,9 +355,50 @@ class WindowsVHDXDiskBackend:
             self._open(writable=True)
             self._assert_live_identity()
             self._verify_os_device_number()
+            self._validate_locked_gpt_snapshot()
         except Exception:
             self.close()
             raise
+
+    def _validate_locked_gpt_snapshot(self) -> None:
+        """Re-parse GPT only after all volumes and the writable disk are exclusive."""
+        if not self.volume_lock_acquired or not self.disk_handle_exclusive:
+            raise WindowsVHDXBackendError(
+                "cannot validate a writable GPT snapshot without exclusive volume and disk locks"
+            )
+        parsed = parse_gpt(
+            self,
+            self.logical_sector_size,
+            self.size_bytes,
+        )
+        if parsed is None:
+            raise WindowsVHDXBackendError("locked VHDX no longer contains a recognizable GPT")
+        metadata = parsed.get("metadata") or {}
+        required = (
+            "primary_header_crc_valid",
+            "primary_entries_crc_valid",
+            "backup_header_crc_valid",
+            "backup_entries_crc_valid",
+            "protective_mbr_valid",
+            "copies_consistent",
+            "geometry_verified",
+        )
+        failed = [key for key in required if metadata.get(key) is not True]
+        if failed:
+            raise WindowsVHDXBackendError(
+                "locked VHDX GPT failed post-lock verification: " + ", ".join(failed)
+            )
+        current_extents = tuple(sorted(
+            (
+                int(item["start_bytes"]),
+                int(item["size_bytes"]),
+            )
+            for item in metadata.get("metadata_extents") or []
+        ))
+        if len(current_extents) != 5 or current_extents != self.allowed_write_extents:
+            raise WindowsVHDXBackendError(
+                "locked VHDX GPT metadata ranges changed after the initial preflight"
+            )
 
     def _validate_record(self, record: dict[str, Any]) -> None:
         observed_path = os.path.normcase(os.path.abspath(str(record.get("image_path") or "")))
