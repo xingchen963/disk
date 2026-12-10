@@ -199,7 +199,7 @@ def _query_vhdx_volume_paths(
     *,
     expected_disk_number: int,
 ) -> tuple[str, ...]:
-    """Resolve every volume GUID path belonging to the exact generated VHDX."""
+    """Resolve volume GUID paths through MSFT_Volume.Path for the exact VHDX."""
     quoted = _ps_quote(str(image_path))
     command = (
         f"$image = Get-DiskImage -ImagePath {quoted} -ErrorAction Stop; "
@@ -214,11 +214,15 @@ def _query_vhdx_volume_paths(
         "$volumePaths = @(); "
         "foreach ($partition in $parts) { "
         "  if ([string]$partition.DriveLetter -ne '') { throw 'VHDX partition still has a drive letter' }; "
-        "  $access = @($partition.AccessPaths | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }); "
-        "  if ($access.Count -gt 1) { throw 'VHDX partition still has an additional directory mount point' }; "
-        "  foreach ($path in $access) { $volumePaths += [string]$path }; "
+        "  $mountPaths = @($partition.AccessPaths | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }); "
+        "  if ($mountPaths.Count -gt 0) { throw 'VHDX partition still has a directory mount point' }; "
+        "  $volumes = @(Get-Volume -Partition $partition -ErrorAction Stop); "
+        "  if ($volumes.Count -ne 1) { throw 'VHDX partition does not map to exactly one volume' }; "
+        "  $volumePath = [string]$volumes[0].Path; "
+        "  if ([string]::IsNullOrWhiteSpace($volumePath)) { throw 'VHDX volume has no GUID path' }; "
+        "  $volumePaths += $volumePath; "
         "}; "
-        "if ($volumePaths.Count -eq 0) { throw 'VHDX has no discoverable volume GUID path to lock' }; "
+        "if ($volumePaths.Count -eq 0) { throw 'VHDX has no discoverable volume to lock' }; "
         "$volumePaths = @($volumePaths | ForEach-Object { ([string]$_).TrimEnd([char]92) } | Sort-Object -Unique); "
         "[pscustomobject]@{ disk_number=[int]$disk.Number; partition_count=[int]$parts.Count; "
         "volume_paths=@($volumePaths) } | ConvertTo-Json -Compress"
@@ -229,7 +233,7 @@ def _query_vhdx_volume_paths(
     raw_paths = record.get("volume_paths") or []
     if isinstance(raw_paths, str):
         raw_paths = [raw_paths]
-    paths = tuple(sorted({str(item).strip() for item in raw_paths if str(item).strip()}))
+    paths = tuple(sorted({str(item).strip().rstrip("\\") for item in raw_paths if str(item).strip()}))
     if not paths:
         raise WindowsVHDXBackendError("VHDX exposes no lockable volume GUID paths")
     invalid = [item for item in paths if not _VOLUME_GUID_PATH.fullmatch(item)]
