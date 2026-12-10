@@ -56,6 +56,7 @@ class WindowsVHDXPowerShellResultTests(unittest.TestCase):
         command = powershell.call_args.args[0]
         self.assertIn("Get-Volume -Partition $partition", command)
         self.assertIn("$volumes[0].Path", command)
+        self.assertIn("([string]$_).TrimEnd([char]92) -ne $volumePath", command)
         self.assertIn("-AccessPath ($letter + ':')", command)
 
     def test_powershell_json_object_is_returned(self):
