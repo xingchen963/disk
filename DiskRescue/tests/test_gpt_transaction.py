@@ -1,7 +1,10 @@
+import json
 import struct
+import tempfile
 import unittest
 import uuid
 import zlib
+from pathlib import Path
 
 from diskrescue.partition.models import (
     DiskIdentity,
@@ -17,6 +20,7 @@ from diskrescue.partition.gpt_transaction import (
     JOURNAL_COMMITTED,
     JOURNAL_RECOVERY_REQUIRED,
     JOURNAL_ROLLED_BACK,
+    FileGPTJournalStore,
     InMemoryGPTJournalStore,
     SparseMemoryVirtualDisk,
     VirtualDiskOnlyError,
@@ -275,6 +279,76 @@ class GPTVirtualTransactionTests(unittest.TestCase):
                 before[extent.start_bytes],
             )
         self.assertFalse(recovered.physical_disk_write_attempted)
+
+
+    def test_file_journal_survives_store_recreation_and_recovers_preimage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            journal_path = Path(folder) / "gpt-transaction.json"
+            backend = _make_backend(
+                self.layout,
+                self.backup,
+                fail_on_write_numbers={2, 3},
+                partial_failure_bytes=128,
+            )
+            before = {
+                item.start_bytes: backend.read(item.start_bytes, item.size_bytes)
+                for item in self.backup.extents
+            }
+            first_store = FileGPTJournalStore(journal_path)
+            failed = restore_gpt_backup_to_virtual_disk(
+                self.backup,
+                self.layout,
+                backend,
+                journal_store=first_store,
+            )
+            self.assertEqual(failed.status, JOURNAL_RECOVERY_REQUIRED)
+            self.assertTrue(journal_path.exists())
+            self.assertGreater(journal_path.stat().st_size, 0)
+
+            # A new store instance models a fresh process loading its durable journal.
+            restarted_store = FileGPTJournalStore(journal_path)
+            reloaded = restarted_store.load()
+            self.assertEqual(reloaded.transaction_id, failed.transaction_id)
+            self.assertEqual(reloaded.state, JOURNAL_RECOVERY_REQUIRED)
+            self.assertTrue(reloaded.attempted_indices)
+            self.assertEqual(len(reloaded.extents), 5)
+
+            backend.fail_on_write_numbers.clear()
+            recovered = recover_interrupted_gpt_restore(backend, restarted_store)
+
+            self.assertEqual(recovered.status, JOURNAL_ROLLED_BACK, recovered.blockers)
+            self.assertTrue(recovered.checks["pre_transaction_image_restored"])
+            for extent in self.backup.extents:
+                self.assertEqual(
+                    backend.read(extent.start_bytes, extent.size_bytes),
+                    before[extent.start_bytes],
+                )
+            self.assertEqual(restarted_store.load().state, JOURNAL_ROLLED_BACK)
+            self.assertFalse(recovered.physical_disk_write_attempted)
+
+    def test_file_journal_rejects_manifest_tampering(self):
+        with tempfile.TemporaryDirectory() as folder:
+            journal_path = Path(folder) / "gpt-transaction.json"
+            backend = _make_backend(self.layout, self.backup)
+            store = FileGPTJournalStore(journal_path)
+            result = restore_gpt_backup_to_virtual_disk(
+                self.backup,
+                self.layout,
+                backend,
+                journal_store=store,
+            )
+            self.assertEqual(result.status, JOURNAL_COMMITTED)
+
+            document = json.loads(journal_path.read_text(encoding="utf-8"))
+            document["payload"]["state"] = JOURNAL_RECOVERY_REQUIRED
+            journal_path.write_text(json.dumps(document), encoding="utf-8")
+
+            with self.assertRaisesRegex(ValueError, "manifest SHA-256 mismatch"):
+                FileGPTJournalStore(journal_path).load()
+
+    def test_file_journal_requires_an_absolute_path(self):
+        with self.assertRaisesRegex(ValueError, "absolute"):
+            FileGPTJournalStore("relative-journal.json")
 
     def test_physical_or_unrecognized_backend_is_rejected_before_any_write(self):
         with self.assertRaises(VirtualDiskOnlyError):
