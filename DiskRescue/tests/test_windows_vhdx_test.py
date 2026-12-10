@@ -1,3 +1,4 @@
+import os
 import subprocess
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ from diskrescue.partition.windows_vhdx_test import (
     WindowsVHDXTestError,
     _diskpart_create_attach,
     _ps_quote,
+    _run_hidden,
     _validate_attached_vhd_record,
     _validate_host_volume,
     _validate_size_mib,
@@ -127,6 +129,20 @@ class WindowsVHDXTestSafetyTests(unittest.TestCase):
 
     def test_default_image_size_is_documented(self):
         self.assertEqual(DEFAULT_SIZE_MIB, 128)
+
+    def test_subprocess_output_uses_windows_oem_codec_without_decode_crashes(self):
+        completed = subprocess.CompletedProcess(
+            args=["fake.exe"], returncode=0, stdout="ok", stderr=""
+        )
+        with patch(
+            "diskrescue.partition.windows_vhdx_test.subprocess.run",
+            return_value=completed,
+        ) as runner:
+            result = _run_hidden(["fake.exe"])
+        self.assertIs(result, completed)
+        expected_encoding = "oem" if os.name == "nt" else "utf-8"
+        self.assertEqual(runner.call_args.kwargs["encoding"], expected_encoding)
+        self.assertEqual(runner.call_args.kwargs["errors"], "replace")
 
 
 if __name__ == "__main__":
