@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,7 @@ from .models import (
 )
 from .tables.gpt import parse_gpt
 from .transaction import capture_partition_table_backup
-from .windows_vhdx_backend import WindowsVHDXDiskBackend
+from .windows_vhdx_backend import WindowsVHDXBackendError, WindowsVHDXDiskBackend
 
 
 class WindowsVHDXTransactionTestError(RuntimeError):
@@ -101,15 +102,19 @@ def _remove_generated_volume_access_path(
         "Where-Object { [string]$_.DriveLetter -eq $letter }); "
         "if ($parts.Count -ne 1) { throw 'temporary drive letter does not belong to exactly one VHDX partition' }; "
         "$partition = $parts[0]; "
-        "$accessPath = $letter + ':\\'; "
+        "$volumePaths = @($partition.AccessPaths | Where-Object { [string]$_ -like '\\?\Volume{*}\' }); "
+        "if ($volumePaths.Count -ne 1) { throw 'VHDX partition does not expose exactly one volume GUID path' }; "
+        "$otherPaths = @($partition.AccessPaths | Where-Object { [string]$_ -ne ($letter + ':\') -and [string]$_ -notlike '\\?\Volume{*}\' }); "
+        "if ($otherPaths.Count -ne 0) { throw 'VHDX partition has an additional mount path' }; "
+        "$accessPath = $letter + ':\'; "
         "Remove-PartitionAccessPath -DiskNumber $disk.Number "
         "-PartitionNumber $partition.PartitionNumber -AccessPath $accessPath -ErrorAction Stop; "
-        "$remaining = @(Get-Partition -DiskNumber $disk.Number -ErrorAction Stop | "
-        "Where-Object { [string]$_.DriveLetter -ne '' }); "
-        "if ($remaining.Count -ne 0) { throw 'VHDX still has a mounted drive letter after removal' }; "
+        "$updated = Get-Partition -DiskNumber $disk.Number -PartitionNumber $partition.PartitionNumber -ErrorAction Stop; "
+        "$remaining = @($updated.AccessPaths | Where-Object { [string]$_ -notlike '\\?\Volume{*}\' }); "
+        "if ($remaining.Count -ne 0 -or [string]$updated.DriveLetter -ne '') { throw 'VHDX still has a mounted drive-letter or directory path after removal' }; "
         "[pscustomobject]@{ removed=$true; disk_number=[int]$disk.Number; "
         "partition_number=[int]$partition.PartitionNumber; drive_letter=$letter; "
-        "unique_id=[string]$disk.UniqueId } | ConvertTo-Json -Compress"
+        "volume_paths=@($volumePaths); unique_id=[string]$disk.UniqueId } | ConvertTo-Json -Compress"
     )
     result = _run_powershell(command)
     if not bool(result.get("removed")):
