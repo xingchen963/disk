@@ -1786,22 +1786,28 @@ class MainWindow(QMainWindow):
             except (TypeError, ValueError):
                 free_extents = []
             sector = max(int(layout.get("logical_sector_size") or 512), 1)
-            for index, extent in enumerate(free_extents, start=1):
+            minimum_visible_extent = int(0.001 * (1024 ** 3))
+            visible_extent_number = 0
+            for extent_index, extent in enumerate(free_extents):
+                # Keep sub-MiB alignment holes in the geometry model, but do
+                # not clutter the user-facing partition list with them.
+                if extent.size_bytes < minimum_visible_extent:
+                    continue
+                visible_extent_number += 1
                 table_row = self.partition_table.rowCount()
                 self.partition_table.insertRow(table_row)
-                creatable = extent.size_bytes >= int(0.001 * (1024 ** 3))
                 values = [
-                    f"未分配空间 {index}" if creatable else f"微小对齐间隙 {index}",
-                    "未分配" if creatable else "对齐间隙",
+                    f"未分配空间 {visible_extent_number}",
+                    "未分配",
                     f"{extent.start_bytes // sector:,}",
                     human_bytes(extent.size_bytes),
                     "—",
                     "—",
-                    "可用于新建分区" if creatable else "空间过小，仅供几何参考",
+                    "可用于新建分区",
                 ]
                 row_data = {
                     "kind": "free_extent",
-                    "index": index - 1,
+                    "index": extent_index,
                     "start_bytes": extent.start_bytes,
                     "size_bytes": extent.size_bytes,
                 }

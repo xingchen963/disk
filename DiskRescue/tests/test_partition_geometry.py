@@ -1,12 +1,71 @@
 import unittest
 
 from diskrescue.partition_geometry import (
+    calculate_partition_display_segments,
     calculate_partition_segment_positions,
     calculate_partition_segment_widths,
     calculate_unallocated_segments,
     identify_disk_extent,
     pixel_to_disk_offset,
 )
+
+
+class PartitionDisplayGeometryTests(unittest.TestCase):
+    def test_small_system_partition_is_widened_without_shrinking_the_free_gap(self):
+        partitions = [
+            {"Offset": 0, "Size": 1},
+            {"Offset": 1, "Size": 599},
+        ]
+        layout = calculate_partition_display_segments(
+            partitions,
+            1000,
+            1000,
+            minimum_widths=[80, 0],
+            minimum_donor_pixels=64,
+        )
+        segments = layout["segments"]
+        efi = next(item for item in segments if item.get("index") == 0)
+        gap = next(
+            item for item in segments
+            if item["kind"] == "gap" and item["start_bytes"] == 600
+        )
+        self.assertEqual(layout["mode"], "packed")
+        self.assertGreaterEqual(efi["width"], 80)
+        self.assertEqual((efi["start_bytes"], efi["size_bytes"]), (0, 1))
+        self.assertEqual(gap["width"], 400)
+        self.assertEqual(sum(item["width"] for item in segments), 1000)
+
+    def test_multiple_small_system_partitions_keep_separate_display_blocks(self):
+        partitions = [
+            {"Offset": 0, "Size": 1},
+            {"Offset": 1, "Size": 1},
+            {"Offset": 2, "Size": 998},
+        ]
+        layout = calculate_partition_display_segments(
+            partitions, 1000, 1000, minimum_widths=[72, 72, 0]
+        )
+        widths = {
+            item["index"]: item["width"]
+            for item in layout["segments"]
+            if item["kind"] == "partition"
+        }
+        self.assertGreaterEqual(widths[0], 72)
+        self.assertGreaterEqual(widths[1], 72)
+        self.assertEqual(sum(item["width"] for item in layout["segments"]), 1000)
+
+    def test_overlapping_partition_extents_fall_back_to_linear_geometry(self):
+        partitions = [
+            {"Offset": 100, "Size": 300},
+            {"Offset": 200, "Size": 300},
+        ]
+        layout = calculate_partition_display_segments(
+            partitions, 1000, 1000, minimum_widths=[80, 80]
+        )
+        self.assertEqual(layout["mode"], "linear")
+        self.assertEqual(
+            [(item["left"], item["width"]) for item in layout["segments"]],
+            [(100, 300), (200, 300)],
+        )
 
 
 class PartitionSegmentWidthTests(unittest.TestCase):

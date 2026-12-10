@@ -1066,21 +1066,25 @@ class PartitionManagerPage(QWidget):
 
         sector = model.disk.logical_sector_size
         table = self.partition_table
-        for index, extent in enumerate(extents, start=1):
+        minimum_visible_extent = int(0.001 * (1024 ** 3))
+        visible_extent_number = 0
+        for extent_index, extent in enumerate(extents):
+            if extent.size_bytes < minimum_visible_extent:
+                continue
+            visible_extent_number += 1
             row = table.rowCount()
             table.insertRow(row)
             start_lba = extent.start_bytes // sector
             end_lba = extent.end_bytes_exclusive // sector
-            is_creatable = extent.size_bytes >= int(0.001 * (1024 ** 3))
             values = [
                 "—",
                 "—",
-                f"未分配空间 {index}" if is_creatable else f"微小对齐间隙 {index}",
+                f"未分配空间 {visible_extent_number}",
                 model.table_type.value.upper(),
-                "未分配" if is_creatable else "对齐间隙",
+                "未分配",
                 f"{start_lba:,}",
                 human_bytes(extent.size_bytes),
-                "可用于新建分区" if is_creatable else "空间过小，仅供几何参考",
+                "可用于新建分区",
             ]
             for column, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
@@ -1088,7 +1092,7 @@ class PartitionManagerPage(QWidget):
                     Qt.ItemDataRole.UserRole,
                     {
                         "kind": "free_extent",
-                        "index": index - 1,
+                        "index": extent_index,
                         "start_bytes": extent.start_bytes,
                         "size_bytes": extent.size_bytes,
                     },

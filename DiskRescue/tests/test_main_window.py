@@ -399,6 +399,83 @@ class MainWindowConstructionTests(unittest.TestCase):
         finally:
             partition_map.close()
 
+
+    def test_enlarged_efi_and_msr_blocks_keep_exact_partition_hit_targets(self):
+        partition_map = PartitionMap()
+        try:
+            partition_map.resize(1000, 60)
+            parts = [
+                {
+                    "Offset": 0,
+                    "Size": 200,
+                    "GptType": PartitionMap.EFI_GUID,
+                    "PartitionTypeName": "EFI system partition",
+                },
+                {
+                    "Offset": 200,
+                    "Size": 200,
+                    "GptType": PartitionMap.MSR_GUID,
+                    "PartitionTypeName": "Microsoft reserved partition",
+                },
+                {
+                    "Offset": 400,
+                    "Size": 899600,
+                    "DriveLetter": "F",
+                    "SizeUsed": 100000,
+                    "SizeRemaining": 799600,
+                },
+            ]
+            partition_map.set_data(
+                parts, 1_000_000, partition_indices=[4, 5, 6]
+            )
+            layout = partition_map._display_layout(partition_map._bar_rect().width())
+            widths = {
+                segment["index"]: segment["width"]
+                for segment in layout["segments"]
+                if segment["kind"] == "partition"
+            }
+            self.assertGreaterEqual(widths[0], PartitionMap.SPECIAL_PARTITION_MIN_WIDTH)
+            self.assertGreaterEqual(widths[1], PartitionMap.SPECIAL_PARTITION_MIN_WIDTH)
+
+            efi = next(
+                segment for segment in layout["segments"]
+                if segment.get("index") == 0
+            )
+            efi_x = partition_map._bar_rect().left() + efi["left"] + efi["width"] // 2
+            efi_target = partition_map._segment_at_position(QPoint(efi_x, 30))
+            self.assertEqual(efi_target["kind"], "partition")
+            self.assertEqual(efi_target["index"], 4)
+            self.assertEqual(efi_target["start_bytes"], 0)
+            self.assertEqual(efi_target["size_bytes"], 200)
+
+            msr = next(
+                segment for segment in layout["segments"]
+                if segment.get("index") == 1
+            )
+            msr_x = partition_map._bar_rect().left() + msr["left"] + msr["width"] // 2
+            msr_target = partition_map._segment_at_position(QPoint(msr_x, 30))
+            self.assertEqual(msr_target["kind"], "partition")
+            self.assertEqual(msr_target["index"], 5)
+            self.assertEqual(msr_target["start_bytes"], 200)
+            self.assertEqual(msr_target["size_bytes"], 200)
+        finally:
+            partition_map.close()
+
+    def test_efi_and_msr_partition_labels_use_type_identity(self):
+        self.assertEqual(
+            PartitionMap.special_partition_label({"GptType": PartitionMap.EFI_GUID}),
+            "EFI",
+        )
+        self.assertEqual(
+            PartitionMap.special_partition_label({"GptType": PartitionMap.MSR_GUID}),
+            "MSR",
+        )
+        self.assertEqual(
+            PartitionMap.special_partition_label({"Type": "Reserved"}),
+            "MSR",
+        )
+
+
     def test_partition_map_uses_colors_by_space_state(self):
         self.assertEqual(
             PartitionMap.usage_color_pair(200, 400),

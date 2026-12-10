@@ -141,6 +141,183 @@ def calculate_partition_segment_positions(
         result.append((left, max(0, right - left)))
     return result
 
+
+def calculate_partition_display_segments(
+    partitions: list[dict[str, Any]],
+    disk_total_bytes: int,
+    bar_width_pixels: int,
+    minimum_widths: list[int] | None = None,
+    minimum_donor_pixels: int = 64,
+) -> dict[str, Any]:
+    """Build a display-only disk map while retaining each extent's true bytes.
+
+    The returned segments cover the full bar. Tiny partitions may receive a
+    larger visual width by borrowing pixels from ordinary partitions first,
+    then from large gaps. Their start/size fields are never modified. When
+    partition extents overlap, the helper falls back to absolute linear
+    positions instead of inventing a misleading packed layout.
+    """
+    total = max(0, int(disk_total_bytes or 0))
+    width = max(0, int(bar_width_pixels or 0))
+    if total <= 0 or width <= 0:
+        return {"mode": "packed", "segments": []}
+
+    normalized: list[tuple[int, int, int]] = []
+    for index, partition in enumerate(partitions or []):
+        try:
+            raw_start = int(partition.get("Offset") or 0)
+            raw_size = max(0, int(partition.get("Size") or 0))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        raw_end = raw_start + raw_size
+        start = max(0, min(raw_start, total))
+        end = max(0, min(raw_end, total))
+        if end > start:
+            normalized.append((start, end, index))
+
+    normalized.sort(key=lambda item: (item[0], item[1], item[2]))
+
+    # An overlapping map (for example, an unflattened container layout) must
+    # remain linear. The click handler can then keep using absolute byte math.
+    cursor = 0
+    for start, end, _index in normalized:
+        if start < cursor:
+            positions = calculate_partition_segment_positions(
+                partitions, total, width
+            )
+            segments = []
+            for index, part in enumerate(partitions or []):
+                try:
+                    raw_start = int(part.get("Offset") or 0)
+                    raw_size = max(0, int(part.get("Size") or 0))
+                except (AttributeError, TypeError, ValueError):
+                    continue
+                position = positions[index]
+                if raw_size <= 0 or position[1] <= 0:
+                    continue
+                segments.append({
+                    "kind": "partition",
+                    "index": index,
+                    "left": position[0],
+                    "width": position[1],
+                    "start_bytes": raw_start,
+                    "size_bytes": raw_size,
+                })
+            return {"mode": "linear", "segments": segments}
+        cursor = end
+
+    intervals: list[dict[str, Any]] = []
+    cursor = 0
+    for start, end, index in normalized:
+        if start > cursor:
+            intervals.append({
+                "kind": "gap",
+                "start_bytes": cursor,
+                "size_bytes": start - cursor,
+            })
+        intervals.append({
+            "kind": "partition",
+            "index": index,
+            "start_bytes": start,
+            "size_bytes": end - start,
+        })
+        cursor = end
+    if cursor < total:
+        intervals.append({
+            "kind": "gap",
+            "start_bytes": cursor,
+            "size_bytes": total - cursor,
+        })
+    if not intervals:
+        intervals.append({
+            "kind": "gap",
+            "start_bytes": 0,
+            "size_bytes": total,
+        })
+
+    pixel_widths = _apportion_pixels(
+        width,
+        [segment["size_bytes"] for segment in intervals],
+    )
+    requested_minimums = minimum_widths or []
+    minimum_by_interval: dict[int, int] = {}
+    deficits: dict[int, int] = {}
+    for interval_index, segment in enumerate(intervals):
+        if segment["kind"] != "partition":
+            continue
+        partition_index = int(segment["index"])
+        requested = (
+            requested_minimums[partition_index]
+            if partition_index < len(requested_minimums)
+            else 0
+        )
+        try:
+            requested = max(0, int(requested or 0))
+        except (TypeError, ValueError):
+            requested = 0
+        requested = min(requested, width)
+        minimum_by_interval[interval_index] = requested
+        if pixel_widths[interval_index] < requested:
+            deficits[interval_index] = requested - pixel_widths[interval_index]
+
+    pixels_to_transfer = sum(deficits.values())
+    if pixels_to_transfer:
+        donor_floor = max(0, int(minimum_donor_pixels or 0))
+        partition_donors = []
+        gap_donors = []
+        capacities: dict[int, int] = {}
+        for interval_index, segment in enumerate(intervals):
+            if segment["kind"] == "partition":
+                floor = max(
+                    donor_floor,
+                    minimum_by_interval.get(interval_index, 0),
+                )
+                capacity = max(0, pixel_widths[interval_index] - floor)
+                if capacity:
+                    partition_donors.append(interval_index)
+                    capacities[interval_index] = capacity
+            else:
+                capacity = max(0, pixel_widths[interval_index] - donor_floor)
+                if capacity:
+                    gap_donors.append(interval_index)
+                    capacities[interval_index] = capacity
+
+        partition_capacity = sum(capacities.get(i, 0) for i in partition_donors)
+        gap_capacity = sum(capacities.get(i, 0) for i in gap_donors)
+        from_partitions = min(pixels_to_transfer, partition_capacity)
+        from_gaps = min(pixels_to_transfer - from_partitions, gap_capacity)
+        actual_transfer = from_partitions + from_gaps
+
+        if actual_transfer:
+            target_indexes = list(deficits)
+            additions = _apportion_pixels(
+                actual_transfer,
+                [deficits[index] for index in target_indexes],
+            )
+            for index, amount in zip(target_indexes, additions):
+                pixel_widths[index] += amount
+
+            for donor_indexes, amount in (
+                (partition_donors, from_partitions),
+                (gap_donors, from_gaps),
+            ):
+                if amount <= 0 or not donor_indexes:
+                    continue
+                cuts = _apportion_pixels(
+                    amount,
+                    [capacities[index] for index in donor_indexes],
+                )
+                for index, cut in zip(donor_indexes, cuts):
+                    pixel_widths[index] -= cut
+
+    left = 0
+    for segment, segment_width in zip(intervals, pixel_widths):
+        segment["left"] = left
+        segment["width"] = segment_width
+        left += segment_width
+
+    return {"mode": "packed", "segments": intervals}
+
 def calculate_unallocated_segments(
     partitions: list[dict[str, Any]],
     disk_total_bytes: int,
