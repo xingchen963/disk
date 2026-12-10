@@ -290,6 +290,7 @@ class WindowsVHDXDiskBackend:
         self.volume_lock_acquired = False
         self.volume_dismount_completed = False
         self.disk_handle_exclusive = False
+        self.post_lock_gpt_verified = False
         self.volume_unlock_errors: list[str] = []
         self.transaction_lock = threading.RLock()
         self.allowed_write_extents: tuple[tuple[int, int], ...] = ()
@@ -399,6 +400,8 @@ class WindowsVHDXDiskBackend:
             raise WindowsVHDXBackendError(
                 "locked VHDX GPT metadata ranges changed after the initial preflight"
             )
+
+        self.post_lock_gpt_verified = True
 
     def _validate_record(self, record: dict[str, Any]) -> None:
         observed_path = os.path.normcase(os.path.abspath(str(record.get("image_path") or "")))
