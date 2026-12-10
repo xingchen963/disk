@@ -10,9 +10,17 @@ from diskrescue.partition.gpt_transaction import (
     _is_supported_virtual_backend,
 )
 from diskrescue.partition.windows_vhdx_backend import (
+    FILE_SHARE_READ,
+    FILE_SHARE_WRITE,
+    FSCTL_DISMOUNT_VOLUME,
+    FSCTL_LOCK_VOLUME,
+    FSCTL_UNLOCK_VOLUME,
+    GENERIC_READ,
+    GENERIC_WRITE,
     PROTECTED_TEST_DISK_SERIAL,
     WindowsVHDXBackendError,
     WindowsVHDXDiskBackend,
+    _VOLUME_GUID_PATH,
     _validate_private_vhdx_path,
 )
 
@@ -42,6 +50,14 @@ class WindowsVHDXBackendSafetyTests(unittest.TestCase):
         backend = WindowsVHDXDiskBackend.__new__(WindowsVHDXDiskBackend)
         backend.image_path = Path(_record()["image_path"])
         backend.expected_size_bytes = 128 * 1024 * 1024
+        backend._handle = None
+        backend._kernel32 = None
+        backend._volume_lock_handles = []
+        backend.volume_paths = ()
+        backend.volume_lock_acquired = False
+        backend.volume_dismount_completed = False
+        backend.disk_handle_exclusive = False
+        backend.volume_unlock_errors = []
         return backend
 
     def test_non_windows_path_validation_fails_closed(self):
@@ -148,6 +164,153 @@ class WindowsVHDXBackendSafetyTests(unittest.TestCase):
         self.assertTrue(backend.virtual_disk_write_attempted)
         self.assertTrue(backend.raw_device_write_attempted)
         self.assertFalse(backend.physical_disk_write_attempted)
+
+    def test_volume_guid_path_validation_is_strict(self):
+        good = r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}"
+        self.assertTrue(_VOLUME_GUID_PATH.fullmatch(good))
+        self.assertFalse(_VOLUME_GUID_PATH.fullmatch(good + "\\"))
+        self.assertFalse(_VOLUME_GUID_PATH.fullmatch(r"\\.\C:"))
+
+    def test_volume_lock_acquisition_locks_all_then_dismounts(self):
+        backend = self._backend_shell()
+        backend.volume_paths = (
+            r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}",
+            r"\\?\Volume{22345678-1234-1234-1234-1234567890ab}",
+        )
+
+        class FakeKernel32:
+            def __init__(self):
+                self.calls = []
+                self.next_handle = 100
+
+            def CreateFileW(self, *args):
+                self.calls.append(("open-volume", args[0], args[1], args[2]))
+                self.next_handle += 1
+                return self.next_handle
+
+            def DeviceIoControl(self, handle, code, *args):
+                self.calls.append(("ioctl", handle, code))
+                return 1
+
+            def CloseHandle(self, handle):
+                self.calls.append(("close", handle))
+                return 1
+
+        fake = FakeKernel32()
+        backend._kernel32 = fake
+        backend._acquire_volume_locks()
+        self.assertTrue(backend.volume_lock_acquired)
+        self.assertTrue(backend.volume_dismount_completed)
+        self.assertEqual(len(backend._volume_lock_handles), 2)
+        codes = [row[2] for row in fake.calls if row[0] == "ioctl"]
+        self.assertEqual(
+            codes,
+            [FSCTL_LOCK_VOLUME, FSCTL_LOCK_VOLUME,
+             FSCTL_DISMOUNT_VOLUME, FSCTL_DISMOUNT_VOLUME],
+        )
+
+    def test_open_file_lock_failure_closes_handle_and_fails_closed(self):
+        backend = self._backend_shell()
+        backend.volume_paths = (
+            r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}",
+        )
+
+        class FakeKernel32:
+            def __init__(self):
+                self.closed = []
+
+            def CreateFileW(self, *args):
+                return 123
+
+            def DeviceIoControl(self, handle, code, *args):
+                return 0 if code == FSCTL_LOCK_VOLUME else 1
+
+            def CloseHandle(self, handle):
+                self.closed.append(handle)
+                return 1
+
+        fake = FakeKernel32()
+        backend._kernel32 = fake
+        with patch("ctypes.get_last_error", return_value=32, create=True):
+            with self.assertRaisesRegex(WindowsVHDXBackendError, "open files or active handles"):
+                backend._acquire_volume_locks()
+        self.assertEqual(fake.closed, [123])
+        self.assertEqual(backend._volume_lock_handles, [])
+        self.assertFalse(backend.volume_lock_acquired)
+
+    def test_writable_raw_device_open_uses_zero_share_mode(self):
+        backend = self._backend_shell()
+        backend.device_path = r"\\.\PhysicalDrive7"
+
+        class FakeKernel32:
+            def __init__(self):
+                self.args = None
+
+            def CreateFileW(self, *args):
+                self.args = args
+                return 456
+
+        fake = FakeKernel32()
+        backend._kernel32 = fake
+        backend._open(writable=True)
+        self.assertEqual(fake.args[1], GENERIC_READ | GENERIC_WRITE)
+        self.assertEqual(fake.args[2], 0)
+        self.assertTrue(backend.disk_handle_exclusive)
+        self.assertEqual(fake.args[4], 3)
+
+    def test_read_only_raw_device_open_keeps_shared_read_access(self):
+        backend = self._backend_shell()
+        backend.device_path = r"\\.\PhysicalDrive7"
+
+        class FakeKernel32:
+            def __init__(self):
+                self.args = None
+
+            def CreateFileW(self, *args):
+                self.args = args
+                return 789
+
+        fake = FakeKernel32()
+        backend._kernel32 = fake
+        backend._open(writable=False)
+        self.assertEqual(fake.args[1], GENERIC_READ)
+        self.assertEqual(fake.args[2], FILE_SHARE_READ | FILE_SHARE_WRITE)
+        self.assertFalse(backend.disk_handle_exclusive)
+
+    def test_close_unlocks_volumes_and_closes_all_handles(self):
+        backend = self._backend_shell()
+        backend._handle = 50
+        backend._volume_lock_handles = [("volume-a", 60), ("volume-b", 70)]
+        backend.volume_lock_acquired = True
+        backend.volume_dismount_completed = True
+        backend.disk_handle_exclusive = True
+
+        class FakeKernel32:
+            def __init__(self):
+                self.calls = []
+
+            def DeviceIoControl(self, handle, code, *args):
+                self.calls.append(("ioctl", handle, code))
+                return 1
+
+            def CloseHandle(self, handle):
+                self.calls.append(("close", handle))
+                return 1
+
+        fake = FakeKernel32()
+        backend._kernel32 = fake
+        backend.close()
+        unlocks = [row for row in fake.calls if row[0] == "ioctl"]
+        self.assertEqual(
+            unlocks,
+            [("ioctl", 70, FSCTL_UNLOCK_VOLUME), ("ioctl", 60, FSCTL_UNLOCK_VOLUME)],
+        )
+        closed = [row[1] for row in fake.calls if row[0] == "close"]
+        self.assertEqual(closed, [50, 70, 60])
+        self.assertFalse(backend.volume_lock_acquired)
+        self.assertFalse(backend.volume_dismount_completed)
+        self.assertFalse(backend.disk_handle_exclusive)
+        self.assertEqual(backend._volume_lock_handles, [])
 
     def test_transaction_engine_accepts_only_exact_virtual_backend_types(self):
         memory = SparseMemoryVirtualDisk(
