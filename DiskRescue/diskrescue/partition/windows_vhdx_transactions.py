@@ -176,6 +176,7 @@ def _verify_vhdx_volume_locking(
         "volume_lock_acquired": bool(first.volume_lock_acquired),
         "volume_dismount_completed": bool(first.volume_dismount_completed),
         "raw_disk_handle_exclusive": bool(first.disk_handle_exclusive),
+        "post_lock_gpt_verified": bool(first.post_lock_gpt_verified),
         "locked_volume_count": len(first.volume_paths),
     }
     first.close()
@@ -211,6 +212,7 @@ def _verify_vhdx_volume_locking(
         "volume_lock_acquired": first_snapshot["volume_lock_acquired"],
         "volume_dismount_completed": first_snapshot["volume_dismount_completed"],
         "raw_disk_handle_exclusive": first_snapshot["raw_disk_handle_exclusive"],
+        "post_lock_gpt_revalidation": first_snapshot["post_lock_gpt_verified"],
         "locked_volume_count": first_snapshot["locked_volume_count"],
         "unlock_reopen_verified": True,
         "drive_letter_and_directory_mounts_absent": True,
