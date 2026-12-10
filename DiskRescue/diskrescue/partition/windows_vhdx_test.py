@@ -113,11 +113,18 @@ def _run_hidden(
         startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         startupinfo.wShowWindow = subprocess.SW_HIDE
         creationflags = subprocess.CREATE_NO_WINDOW
+    # Windows PowerShell and DiskPart write using the active OEM code page,
+    # not necessarily UTF-8. Python 3.15 defaults to UTF-8 on Windows, which
+    # can raise UnicodeDecodeError in subprocess reader threads. Decode with
+    # the Windows OEM codec and replace malformed bytes in diagnostics.
+    output_encoding = "oem" if os.name == "nt" else "utf-8"
     return subprocess.run(
         command,
         input=input_text,
         capture_output=True,
         text=True,
+        encoding=output_encoding,
+        errors="replace",
         timeout=timeout,
         check=False,
         startupinfo=startupinfo,
