@@ -264,3 +264,20 @@
 
 
 - 重要边界：VHDX 容器文件本身保存在系统临时卷，因此该宿主卷会产生普通文件系统写入；测试报告必须区分宿主容器文件 I/O、File Backed Virtual 设备写入和物理硬盘写入。
+
+### 阶段 5.8 实机验收记录（2026-12-10）
+
+- 用户 Windows 11 管理员 PowerShell 实测：`DISPOSABLE_VHDX_INTEGRATION` 返回 `PASS`。
+- 本机自动化测试：346 项全部通过。
+- VHDX：128 MiB；Windows 映射为 Disk 3，File Backed Virtual，逻辑扇区 512 字节、物理扇区 4096 字节；宿主卷为 C: / NTFS / NVMe。
+- GPT 验证：主/备 Header CRC32、两份分区项数组 CRC32、保护 MBR、主备一致性、几何、单分区识别全部通过。
+- 正常事务：5 段元数据按备份项数组、备份 Header、主项数组、主 Header、PMBR 的顺序提交，读回验证全部通过。
+- 故障回滚：PMBR 完整写入后注入故障；逆序恢复 5 段，原始元数据镜像比对通过。
+- 中断恢复：PMBR 写入后故障并在 PMBR 回滚阶段再次注入故障，日志进入 `RECOVERY_REQUIRED`；新建后端和日志存储对象重载后，恢复为 `ROLLED_BACK`，写前镜像校验通过。
+- 最终重新提交：`COMMITTED`，GPT 回到初始布局；五段范围限制通过。
+- 设备写入报告：`raw_device_write_attempted=true`、`virtual_disk_write_attempted=true`、`physical_disk_write_attempted=false`；VHDX 宿主文件写入发生在 C:，不是物理硬盘原始扇区写入。
+- 清理：临时 H: 访问路径已移除；VHDX 已卸载并删除。指定 3 TB USB 硬盘序列号 `BB3931010220` 被排除，实测没有向该物理磁盘写入。
+
+**验收结论：阶段 5.8 通过。** 这证明一次性 Windows VHDX 上的 GPT 元数据事务提交、回滚及对象重建后的日志恢复路径有效；不等价于断电一致性认证，也不开放生产物理磁盘写入。
+
+**阶段 5 尚未全部完成：** 设备/卷锁定与占用检测仍需实现和验证。在此之前，不进入阶段 6 的实体设备 GPT/MBR 写入开放。
