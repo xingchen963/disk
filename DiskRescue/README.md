@@ -163,3 +163,24 @@ and restore the virtual disk's pre-transaction metadata.
 This implementation is restricted to `SparseMemoryVirtualDisk`. It is a
 restart-recovery test facility, not a physical disk writer or a guarantee of
 power-loss durability across all Windows filesystems and storage hardware.
+
+
+## Disposable Windows VHDX integration test
+
+Run this opt-in test from an elevated PowerShell window:
+
+```powershell
+.\.venv\Scripts\python.exe -m diskrescue.partition.windows_vhdx_test --confirm-vhdx-only
+```
+
+The command creates a new 128 MiB expandable VHDX in a random temporary
+directory, verifies that Windows maps that exact image to a non-boot,
+non-system **File Backed Virtual** disk, initializes GPT, formats one NTFS
+partition, writes and SHA-256-verifies a temporary file, parses the raw GPT
+read-only, then detaches and deletes only that newly created image. The test
+size can be set with `--size-mib 64` through `--size-mib 512`.
+
+It has no parameter for a physical disk number or an existing VHDX path.
+It refuses to use a USB host volume or the designated 3 TB test disk as the
+image workspace. This is a Windows storage-stack integration test; it does
+not yet exercise the DiskRescue GPT transaction writer against VHDX.
