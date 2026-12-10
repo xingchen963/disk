@@ -285,6 +285,12 @@ class WindowsVHDXDiskBackend:
         self._write_attempts = 0
         self._handle = None
         self._kernel32 = None
+        self._volume_lock_handles: list[tuple[str, int]] = []
+        self.volume_paths: tuple[str, ...] = ()
+        self.volume_lock_acquired = False
+        self.volume_dismount_completed = False
+        self.disk_handle_exclusive = False
+        self.volume_unlock_errors: list[str] = []
         self.transaction_lock = threading.RLock()
         self.allowed_write_extents: tuple[tuple[int, int], ...] = ()
 
@@ -340,8 +346,13 @@ class WindowsVHDXDiskBackend:
         finally:
             self.close()
 
-        self._open(writable=True)
         try:
+            self.volume_paths = _query_vhdx_volume_paths(
+                self.image_path,
+                expected_disk_number=self.disk_number,
+            )
+            self._acquire_volume_locks()
+            self._open(writable=True)
             self._assert_live_identity()
             self._verify_os_device_number()
         except Exception:
@@ -405,25 +416,81 @@ class WindowsVHDXDiskBackend:
         self._kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
         self._kernel32.CloseHandle.restype = wintypes.BOOL
 
+    def _acquire_volume_locks(self) -> None:
+        if not self.volume_paths:
+            raise WindowsVHDXBackendError("VHDX has no volumes to lock; refusing raw GPT writes")
+
+        # Lock every discovered volume before dismounting any of them. A
+        # successful FSCTL_LOCK_VOLUME proves there are no open files.
+        for path in self.volume_paths:
+            handle = self._kernel32.CreateFileW(
+                path,
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+            invalid = ctypes.c_void_p(-1).value
+            if handle == invalid:
+                code = ctypes.get_last_error()
+                raise WindowsVHDXBackendError(
+                    f"cannot open VHDX volume handle for exclusive lock "
+                    f"(Windows error {code}); refusing raw GPT writes"
+                )
+            returned = wintypes.DWORD(0)
+            if not self._kernel32.DeviceIoControl(
+                handle, FSCTL_LOCK_VOLUME, None, 0, None, 0,
+                ctypes.byref(returned), None,
+            ):
+                code = ctypes.get_last_error()
+                self._kernel32.CloseHandle(handle)
+                raise WindowsVHDXBackendError(
+                    f"cannot lock VHDX volume: open files or active handles remain "
+                    f"(Windows error {code}); refusing raw GPT writes"
+                )
+            self._volume_lock_handles.append((path, handle))
+
+        # Keep the volume locks while dismounting and throughout the transaction.
+        for path, handle in self._volume_lock_handles:
+            returned = wintypes.DWORD(0)
+            if not self._kernel32.DeviceIoControl(
+                handle, FSCTL_DISMOUNT_VOLUME, None, 0, None, 0,
+                ctypes.byref(returned), None,
+            ):
+                code = ctypes.get_last_error()
+                raise WindowsVHDXBackendError(
+                    f"cannot dismount locked VHDX volume {path} "
+                    f"(Windows error {code}); refusing raw GPT writes"
+                )
+        self.volume_lock_acquired = True
+        self.volume_dismount_completed = True
+
     def _open(self, *, writable: bool) -> None:
-        access = 0x80000000 | (0x40000000 if writable else 0)
+        access = GENERIC_READ | (GENERIC_WRITE if writable else 0)
+        # Share mode zero makes the writable raw-device handle exclusive.
+        share_mode = 0 if writable else FILE_SHARE_READ | FILE_SHARE_WRITE
         handle = self._kernel32.CreateFileW(
             self.device_path,
             access,
-            0x00000001 | 0x00000002,
+            share_mode,
             None,
-            3,
-            0x00000080,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
             None,
         )
         invalid = ctypes.c_void_p(-1).value
         if handle == invalid:
             code = ctypes.get_last_error()
-            mode = "read/write" if writable else "read-only"
+            mode = "read/write exclusively" if writable else "read-only"
             raise WindowsVHDXBackendError(
-                f"cannot open the verified VHDX device {mode} (Windows error {code})"
+                f"cannot open the verified VHDX device {mode} "
+                f"(Windows error {code}); refusing shared-write fallback"
             )
         self._handle = handle
+        if writable:
+            self.disk_handle_exclusive = True
 
     def _verify_os_device_number(self) -> None:
         if self._handle is None:
@@ -450,6 +517,10 @@ class WindowsVHDXDiskBackend:
             )
 
     def _assert_live_identity(self) -> None:
+        if not self.volume_lock_acquired or not self._volume_lock_handles:
+            raise WindowsVHDXBackendError("VHDX volumes are not exclusively locked; refusing raw I/O")
+        if not self.disk_handle_exclusive:
+            raise WindowsVHDXBackendError("VHDX raw disk handle is not exclusive; refusing raw I/O")
         current = _query_attached_vhd(self.image_path)
         self._validate_record(current)
         expected = (
@@ -567,6 +638,33 @@ class WindowsVHDXDiskBackend:
         if self._handle is not None and self._kernel32 is not None:
             self._kernel32.CloseHandle(self._handle)
             self._handle = None
+        self.disk_handle_exclusive = False
+
+        if self._kernel32 is not None:
+            for path, handle in reversed(self._volume_lock_handles):
+                returned = wintypes.DWORD(0)
+                try:
+                    unlocked = self._kernel32.DeviceIoControl(
+                        handle, FSCTL_UNLOCK_VOLUME, None, 0, None, 0,
+                        ctypes.byref(returned), None,
+                    )
+                    if not unlocked:
+                        self.volume_unlock_errors.append(
+                            f"{path}: Windows error {ctypes.get_last_error()}"
+                        )
+                except Exception as exc:
+                    self.volume_unlock_errors.append(f"{path}: {type(exc).__name__}: {exc}")
+                finally:
+                    # CloseHandle also releases a volume lock if explicit unlock failed.
+                    try:
+                        self._kernel32.CloseHandle(handle)
+                    except Exception as exc:
+                        self.volume_unlock_errors.append(
+                            f"{path}: close failed: {type(exc).__name__}: {exc}"
+                        )
+        self._volume_lock_handles.clear()
+        self.volume_lock_acquired = False
+        self.volume_dismount_completed = False
 
     def __enter__(self) -> "WindowsVHDXDiskBackend":
         return self
