@@ -18,8 +18,8 @@ from diskrescue.partition.windows_vhdx_backend import (
 
 def _record(**overrides):
     value = {
-        "image_path": r"C:\\Windows\\Temp\\DiskRescue-VHDX-Test-"
-                      r"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\DiskRescue-Disposable.vhdx",
+        "image_path": r"C:\Windows\Temp\DiskRescue-VHDX-Test-"
+                      r"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\DiskRescue-Disposable.vhdx",
         "attached": True,
         "number": 7,
         "bus_type": "File Backed Virtual",
@@ -52,7 +52,7 @@ class WindowsVHDXBackendSafetyTests(unittest.TestCase):
         self._backend_shell()._validate_record(_record())
 
     def test_wrong_image_path_is_rejected(self):
-        record = _record(image_path=r"C:\\Temp\\other.vhdx")
+        record = _record(image_path=r"C:\Temp\other.vhdx")
         with self.assertRaisesRegex(WindowsVHDXBackendError, "path/attachment"):
             self._backend_shell()._validate_record(record)
 
@@ -103,7 +103,7 @@ class WindowsVHDXBackendSafetyTests(unittest.TestCase):
         backend.size_bytes = 128 * 1024 * 1024
         backend.logical_sector_size = 512
         backend.allowed_write_extents = ((128 * 1024 * 1024 - 512, 512),)
-        backend.transaction_lock = __import__("threading").RLock()
+        backend.transaction_lock = threading.RLock()
         backend._write_attempts = 0
         backend.write_log = []
         backend.fail_on_write_numbers = set()
