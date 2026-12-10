@@ -122,6 +122,101 @@ def _remove_generated_volume_access_path(
     return result
 
 
+def _delete_volume_probe_file(volume_path: str, file_name: str) -> None:
+    full_path = str(volume_path).rstrip("\\") + "\\" + file_name
+    command = (
+        f"Remove-Item -LiteralPath {_ps_quote(full_path)} -Force -ErrorAction Stop; "
+        f"if (Test-Path -LiteralPath {_ps_quote(full_path)}) {{ throw 'lock probe file remains after deletion' }}"
+    )
+    _run_powershell(command)
+
+
+def _verify_vhdx_volume_locking(
+    *,
+    image_path: Path,
+    expected_size_bytes: int,
+    volume_paths: tuple[str, ...],
+) -> dict[str, Any]:
+    """Prove open-file detection, exclusive locking, release, and reopen."""
+    if len(volume_paths) != 1:
+        raise WindowsVHDXTransactionTestError(
+            "the disposable VHDX locking probe requires exactly one NTFS volume"
+        )
+    volume_path = volume_paths[0]
+    probe_name = f"DiskRescue-Lock-Probe-{uuid.uuid4().hex}.tmp"
+    probe_path = str(volume_path).rstrip("\\") + "\\" + probe_name
+    probe_stream = open(probe_path, "xb")
+    try:
+        probe_stream.write(b"DiskRescue volume lock contention probe\n")
+        probe_stream.flush()
+        try:
+            unexpected_backend = WindowsVHDXDiskBackend(
+                image_path,
+                expected_size_bytes=expected_size_bytes,
+            )
+        except WindowsVHDXBackendError as exc:
+            if "cannot lock VHDX volume" not in str(exc):
+                raise WindowsVHDXTransactionTestError(
+                    "open-file lock probe failed for an unexpected reason: " + str(exc)
+                ) from exc
+        else:
+            unexpected_backend.close()
+            raise WindowsVHDXTransactionTestError(
+                "VHDX volume lock succeeded while a test file handle was still open"
+            )
+    finally:
+        probe_stream.close()
+        _delete_volume_probe_file(volume_path, probe_name)
+
+    first = WindowsVHDXDiskBackend(
+        image_path,
+        expected_size_bytes=expected_size_bytes,
+    )
+    first_snapshot = {
+        "volume_lock_acquired": bool(first.volume_lock_acquired),
+        "volume_dismount_completed": bool(first.volume_dismount_completed),
+        "raw_disk_handle_exclusive": bool(first.disk_handle_exclusive),
+        "locked_volume_count": len(first.volume_paths),
+    }
+    first.close()
+    if first.volume_unlock_errors:
+        raise WindowsVHDXTransactionTestError(
+            "Windows reported volume unlock errors: " + "; ".join(first.volume_unlock_errors)
+        )
+    if first.volume_lock_acquired or first.disk_handle_exclusive:
+        raise WindowsVHDXTransactionTestError(
+            "closing the VHDX backend did not release its exclusive handles"
+        )
+
+    reopened = WindowsVHDXDiskBackend(
+        image_path,
+        expected_size_bytes=expected_size_bytes,
+    )
+    reopen_passed = (
+        reopened.volume_lock_acquired
+        and reopened.volume_dismount_completed
+        and reopened.disk_handle_exclusive
+    )
+    reopened.close()
+    if not reopen_passed or reopened.volume_unlock_errors:
+        raise WindowsVHDXTransactionTestError(
+            "VHDX lock release/reopen verification failed"
+        )
+    if not all(first_snapshot.values()):
+        raise WindowsVHDXTransactionTestError(
+            "VHDX did not retain all required exclusive locks"
+        )
+    return {
+        "open_file_handle_blocks_lock": True,
+        "volume_lock_acquired": first_snapshot["volume_lock_acquired"],
+        "volume_dismount_completed": first_snapshot["volume_dismount_completed"],
+        "raw_disk_handle_exclusive": first_snapshot["raw_disk_handle_exclusive"],
+        "locked_volume_count": first_snapshot["locked_volume_count"],
+        "unlock_reopen_verified": True,
+        "drive_letter_and_directory_mounts_absent": True,
+    }
+
+
 def _layout_from_vhdx_backend(backend: WindowsVHDXDiskBackend) -> PartitionLayout:
     parsed = parse_gpt(
         backend,
