@@ -2,7 +2,7 @@ import copy
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from diskrescue.partition.hardware_test import (
     HardwareValidationError,
@@ -108,7 +108,7 @@ def layout_snapshot(**overrides):
                 "PartitionName": "Data F",
                 "FileSystem": "NTFS",
                 "DriveLetter": "F",
-                "AccessPaths": [],
+                "AccessPaths": ["F:\\", "\\\\?\\Volume{7f664c6c-4b02-4a61-9804-fe297d881700}\\"],
                 "IsBoot": False,
                 "IsSystem": False,
                 "IsHidden": False,
@@ -263,8 +263,14 @@ class ReadOnlyPhysicalDiskRunnerTests(unittest.TestCase):
             self.assertEqual(report["partition_table"], "gpt")
             self.assertTrue(report["geometry_verified"])
             self.assertTrue(report["backup"]["verified"])
+            self.assertTrue(report["backup"]["readback_verified"])
+            self.assertGreater(report["backup"]["file_size_bytes"], report["backup"]["total_bytes"])
             self.assertFalse(report["physical_disk_write_attempted"])
             self.assertTrue(destination.exists())
+            from diskrescue.partition.transaction import PartitionTableBackup
+            self.assertTrue(PartitionTableBackup.from_bytes(destination.read_bytes()).verify() == ())
+            self.assertEqual(report["partitions"][2]["mount_points"][0], "F:\\")
+            self.assertEqual(len(report["partitions"][2]["mount_points"]), 2)
             self.assertTrue(raw.closed)
             self.assertEqual(len(layout_reader.calls), 2)
             self.assertEqual(len(raw.reads), 10)  # five extents, read twice
@@ -353,6 +359,30 @@ class ReadOnlyPhysicalDiskRunnerTests(unittest.TestCase):
                     raw_disk_factory=lambda number: raw,
                 )
             self.assertFalse(destination.exists())
+
+    def test_refuses_if_saved_backup_file_fails_readback_verification(self):
+        with tempfile.TemporaryDirectory() as folder:
+            destination = Path(folder) / "backup.json"
+            raw = FakeRawDisk()
+
+            def write_corrupt(path, backup, forbidden_drive_letters):
+                target = Path(path)
+                target.write_bytes(backup.to_bytes()[:-1] + b"x")
+                return target
+
+            with patch(
+                "diskrescue.partition.hardware_test._write_backup_exclusive",
+                side_effect=write_corrupt,
+            ):
+                with self.assertRaisesRegex(HardwareValidationError, "落盘后"):
+                    run_read_only_physical_disk_test(
+                        output_path=destination,
+                        inventory_reader=self.make_inventory_reader(),
+                        layout_reader=self.make_layout_reader(),
+                        raw_disk_factory=lambda number: raw,
+                    )
+            self.assertFalse(destination.exists())
+            self.assertTrue(raw.closed)
 
     def test_refuses_to_overwrite_an_existing_backup_file(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -173,9 +173,17 @@ def build_planning_layout(device, raw_layout: dict) -> PartitionLayout:
         access_paths = row.get("AccessPaths") or []
         if isinstance(access_paths, str):
             access_paths = [access_paths]
-        mount_points = tuple(
-            [f"{drive}:\\" ] if drive else []
-        ) + tuple(str(path) for path in access_paths if str(path).strip())
+        mount_candidates = ([f"{drive}:\\"] if drive else []) + [
+            str(path).strip() for path in access_paths if str(path).strip()
+        ]
+        mount_points_list = []
+        seen_mount_points = set()
+        for mount_path in mount_candidates:
+            normalized_mount = mount_path.rstrip("\\/").casefold()
+            if normalized_mount and normalized_mount not in seen_mount_points:
+                seen_mount_points.add(normalized_mount)
+                mount_points_list.append(mount_path)
+        mount_points = tuple(mount_points_list)
         attributes = {
             "is_boot": bool(row.get("IsBoot")),
             "is_system": bool(row.get("IsSystem")),

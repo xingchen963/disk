@@ -192,13 +192,21 @@ class PartitionUIPlanningAdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_planning_layout(make_device(), raw)
 
-    def test_mounted_drive_path_is_preserved_in_planning_model(self):
+    def test_mounted_drive_path_is_preserved_and_duplicate_access_paths_are_removed(self):
         raw = make_raw_layout()
         raw["partitions"][0]["DriveLetter"] = "F"
+        raw["partitions"][0]["AccessPaths"] = [
+            "F:\\",
+            "f:\\\\",
+            "\\\\?\\Volume{11111111-1111-1111-1111-111111111111}\\",
+        ]
 
         model = build_planning_layout(make_device(), raw)
 
-        self.assertEqual(model.partitions[0].mount_points, ("F:\\",))
+        self.assertEqual(
+            model.partitions[0].mount_points,
+            ("F:\\", "\\\\?\\Volume{11111111-1111-1111-1111-111111111111}\\"),
+        )
         self.assertTrue(model.partitions[0].attributes["is_mounted"])
 
 

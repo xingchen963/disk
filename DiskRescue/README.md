@@ -130,3 +130,7 @@ letters (currently F: and G:). The command refuses to overwrite an existing
 backup. A PASS result means the read-only identity, geometry, repeated-read,
 and backup-integrity checks passed; it does not mean that restore or physical
 partition-table writing has been tested.
+
+
+- After creating a partition-table metadata backup, DiskRescue reopens the exact destination file, deserializes it, rechecks every SHA-256 and manifest digest, and matches its device identity, layout fingerprint, and metadata extents against the freshly parsed disk. A failed read-back removes the incomplete file and reports a blocked test.
+- Drive letters and volume access paths are normalized and de-duplicated before they are exposed in the partition model or read-only hardware-validation report.

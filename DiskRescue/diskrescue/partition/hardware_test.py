@@ -180,9 +180,17 @@ def build_verified_layout(snapshot: dict[str, Any]) -> PartitionLayout:
         paths = row.get("AccessPaths") or []
         if isinstance(paths, str):
             paths = [paths]
-        mounts = tuple(([f"{drive}:\\"] if drive else []) + [
-            str(path) for path in paths if str(path).strip()
-        ])
+        mount_candidates = ([f"{drive}:\\"] if drive else []) + [
+            str(path).strip() for path in paths if str(path).strip()
+        ]
+        mounts_list = []
+        seen_mounts = set()
+        for mount_path in mount_candidates:
+            normalized_mount = mount_path.rstrip("\\/").casefold()
+            if normalized_mount and normalized_mount not in seen_mounts:
+                seen_mounts.add(normalized_mount)
+                mounts_list.append(mount_path)
+        mounts = tuple(mounts_list)
         flags = tuple(
             name for key, name in (
                 ("IsBoot", "boot"),
@@ -396,6 +404,25 @@ def run_read_only_physical_disk_test(
         if str(row.get("DriveLetter") or "").strip()
     }
     destination = _write_backup_exclusive(output_path, backup, mounted_letters)
+    try:
+        # Verify the actual file that reached the destination volume, not just
+        # the in-memory object that was prepared before writing.
+        stored_backup = PartitionTableBackup.from_bytes(destination.read_bytes())
+        stored_mismatches = verify_backup_matches_layout(stored_backup, final_layout)
+        if stored_mismatches:
+            raise HardwareValidationError(
+                "备份文件落盘后的设备/布局复验失败：" + "；".join(stored_mismatches)
+            )
+        if stored_backup != backup:
+            raise HardwareValidationError("备份文件落盘后的内容与原始读取结果不一致。")
+    except Exception as exc:
+        try:
+            destination.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if isinstance(exc, HardwareValidationError):
+            raise
+        raise HardwareValidationError(f"备份文件落盘后重新读取或校验失败：{exc}") from exc
 
     return {
         "result": "PASS",
@@ -432,7 +459,9 @@ def run_read_only_physical_disk_test(
             "extent_count": len(backup.extents),
             "total_bytes": sum(item.size_bytes for item in backup.extents),
             "manifest_sha256": backup.manifest_sha256,
-            "verified": not backup.verify(),
+            "verified": not stored_backup.verify(),
+            "readback_verified": True,
+            "file_size_bytes": destination.stat().st_size,
             "extents": [
                 {
                     "start_bytes": item.start_bytes,
