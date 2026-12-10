@@ -457,9 +457,8 @@ def run_windows_vhdx_integration_test(
         raw_gpt = _verify_raw_gpt(post_format_record)
         report["raw_gpt"] = raw_gpt
 
-        # Stage 5.8 exercises the production GPT transaction engine against
-        # this one newly-created VHDX. The helper removes the temporary volume
-        # access path before opening the strictly allowlisted raw VHDX backend.
+        # Stage 5.9 verifies volume occupancy detection, volume locking, and an
+        # exclusive raw-device handle before exercising the GPT transaction engine.
         from .windows_vhdx_transactions import run_vhdx_gpt_transaction_integration
 
         report["gpt_transactions_started"] = True
@@ -479,6 +478,11 @@ def run_windows_vhdx_integration_test(
             "ntfs_volume_formatted": True,
             "file_write_flush_readback_sha256": bool(file_io["readback_verified"]),
             **raw_gpt["checks"],
+            "gpt_volume_open_handle_detection": transactions["volume_locking"]["open_file_handle_blocks_lock"],
+            "gpt_volume_exclusive_lock": transactions["volume_locking"]["volume_lock_acquired"],
+            "gpt_volume_dismount": transactions["volume_locking"]["volume_dismount_completed"],
+            "gpt_raw_device_exclusive_handle": transactions["volume_locking"]["raw_disk_handle_exclusive"],
+            "gpt_volume_unlock_and_reopen": transactions["volume_locking"]["unlock_reopen_verified"],
             "gpt_transaction_commit": transactions["commit"]["status"] == "COMMITTED",
             "gpt_transaction_rollback": transactions["rollback"]["status"] == "ROLLED_BACK",
             "gpt_interrupted_recovery": transactions["interrupted_recovery"]["recovery_status"] == "ROLLED_BACK",
@@ -531,7 +535,9 @@ def run_windows_vhdx_integration_test(
     report["notes"] = [
         "The host volume receives ordinary file-system writes for the new VHDX container and transaction journals.",
         "GPT initialization, NTFS formatting, file I/O, and GPT transaction tests target only the newly created File Backed Virtual disk.",
-        "Stage 5.8 opens a raw device handle only after resolving the exact generated VHDX path to File Backed Virtual; writes are restricted to five verified GPT metadata extents.",
+        "Before raw GPT writes, every discovered VHDX volume is locked with FSCTL_LOCK_VOLUME and dismounted; open files or active volume handles cause a hard failure.",
+        "The writable VHDX raw-device handle is opened with zero share flags and held together with all volume locks through commit, rollback, and recovery; close releases locks and the integration test proves reopen.",
+        "Writes remain restricted to the five GPT metadata extents verified by the production parser.",
         "The protected 3 TB USB disk is excluded by serial and USB-bus checks. No physical hardware disk is opened for writing.",
     ]
     if not report["cleanup"]["detached"]:
