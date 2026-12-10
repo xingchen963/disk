@@ -1,11 +1,11 @@
 import os
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from diskrescue.partition.gpt_transaction import (
     SparseMemoryVirtualDisk,
-    VirtualDiskOnlyError,
     _is_supported_virtual_backend,
 )
 from diskrescue.partition.windows_vhdx_backend import (
@@ -87,7 +87,7 @@ class WindowsVHDXBackendSafetyTests(unittest.TestCase):
         backend.size_bytes = 128 * 1024 * 1024
         backend.logical_sector_size = 512
         backend.allowed_write_extents = ((0, 512),)
-        backend.transaction_lock = __import__("threading").RLock()
+        backend.transaction_lock = threading.RLock()
         backend._write_attempts = 0
         backend.write_log = []
         backend.fail_on_write_numbers = set()
