@@ -109,3 +109,24 @@ The independent `diskrescue.partition` package establishes the platform-neutral 
 - Windows-mounted volumes can be browsed through Windows APIs. HFS+ / HFSX supports read-only Catalog metadata and directory browsing; reading raw HFS file contents is not implemented.
 - ext, XFS, Btrfs, APFS, UFS, and ZFS are currently identification-only. BitLocker and LUKS are not decrypted.
 - File recovery, decryption, filesystem check/repair, formatting, resizing, cloning, and partition writes remain disabled. See docs/FILESYSTEM_CAPABILITIES.md.
+
+
+## Read-only hardware validation for the designated 3 TB USB GPT disk
+
+The hardware validation command is intentionally pinned to Windows Disk 2,
+model ST3000DM001-1ER166, approximately 3 TB, USB, GPT. It checks the disk
+identity twice, parses the GPT layout twice, reads the parser-identified
+partition-table metadata twice, and writes a SHA-256-protected metadata backup
+to a separate output path. It never writes to the physical test disk.
+
+Run from the DiskRescue directory in an elevated PowerShell window:
+
+\`\`\`powershell
+python -m diskrescue.partition.hardware_test --output "C:\\Users\\$env:USERNAME\\Desktop\\Disk2-partition-table-backup.json"
+\`\`\`
+
+The output file must be on a volume other than the test disk's mounted drive
+letters (currently F: and G:). The command refuses to overwrite an existing
+backup. A PASS result means the read-only identity, geometry, repeated-read,
+and backup-integrity checks passed; it does not mean that restore or physical
+partition-table writing has been tested.
