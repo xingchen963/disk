@@ -1042,10 +1042,17 @@ class PartitionManagerPage(QWidget):
                     "start_bytes": int(first_part.get("Offset") or 0),
                     "size_bytes": int(first_part.get("Size") or 0),
                 })
-        self.operation_status.setText(
-            f"{validation_status}\n"
-            "当前仅开放经验证 GPT 磁盘的新建分区方案预览；不会写入磁盘。"
-        )
+        create_button = self.operation_buttons.get("建新分区")
+        if create_button is not None and create_button.isEnabled():
+            operation_message = "当前仅开放经验证 GPT 磁盘的新建分区方案预览；不会写入磁盘。"
+        else:
+            disabled_reason = (
+                create_button.toolTip()
+                if create_button is not None and create_button.toolTip()
+                else self._planning_error or "当前磁盘不满足安全规划条件。"
+            )
+            operation_message = f"新建分区方案仍处于禁用状态：{disabled_reason}"
+        self.operation_status.setText(f"{validation_status}\n{operation_message}")
 
     def _append_free_extent_rows(self):
         """Append verified unallocated extents as first-class selectable rows."""
