@@ -154,18 +154,20 @@ DiskRescue can reconstruct a GPT metadata backup onto a sparse in-memory virtual
 
 ## GPT transaction journal test
 
-The virtual GPT restore transaction can use `FileGPTJournalStore` to persist its
-pre-transaction metadata image and journal state to a local file. The store
-writes a same-directory temporary file, flushes it, and atomically replaces
-the prior journal. A new store instance can reload an interrupted transaction
-and restore the virtual disk's pre-transaction metadata.
+The GPT transaction engine accepts only exact backend types:
+`SparseMemoryVirtualDisk`, or the internal `WindowsVHDXDiskBackend` used by
+the explicit disposable-VHDX integration command. Arbitrary objects,
+subclasses, and physical hardware disks are rejected.
 
-This implementation is restricted to `SparseMemoryVirtualDisk`. It is a
-restart-recovery test facility, not a physical disk writer or a guarantee of
+`FileGPTJournalStore` persists the full pre-transaction metadata image and
+journal state. It writes a same-directory temporary file, flushes it, and
+atomically replaces the prior journal. A new store instance can reload an
+interrupted transaction and restore the virtual disk's pre-transaction
+metadata. This is a restart-recovery test facility, not a guarantee of
 power-loss durability across all Windows filesystems and storage hardware.
 
 
-## Disposable Windows VHDX integration test
+## Disposable Windows VHDX integration and GPT transaction test
 
 Run this opt-in test from an elevated PowerShell window:
 
@@ -176,18 +178,44 @@ Run this opt-in test from an elevated PowerShell window:
 The command creates a new 128 MiB expandable VHDX in a random temporary
 directory, verifies that Windows maps that exact image to a non-boot,
 non-system **File Backed Virtual** disk, initializes GPT, formats one NTFS
-partition, writes and SHA-256-verifies a temporary file, parses the raw GPT
-read-only, then detaches and deletes only that newly created image. The test
-size can be set with `--size-mib 64` through `--size-mib 512`.
+partition, writes and SHA-256-verifies a temporary file, and parses the GPT.
+It then runs the production GPT metadata transaction engine against that
+same disposable VHDX:
 
-It has no parameter for a physical disk number or an existing VHDX path.
-It refuses to use a USB host volume or the designated 3 TB test disk as the
-image workspace. This is a Windows storage-stack integration test; it does
-not yet exercise the DiskRescue GPT transaction writer against VHDX.
+- A normal transaction restores all five parser-verified GPT metadata ranges
+  and verifies every write by flushing and reading it back.
+- An injected write failure must roll the attempted ranges back to the exact
+  pre-transaction image.
+- A second injected failure forces `RECOVERY_REQUIRED`; a fresh backend and
+  a fresh `FileGPTJournalStore` reload the saved preimage and recover it.
+- A final transaction restores the original GPT metadata before cleanup.
+
+Before raw metadata writes, the test removes the temporary NTFS drive-letter
+access path. The backend accepts only the exact newly-created VHDX path under
+`%SystemRoot%\Temp\DiskRescue-VHDX-Test-<random-id>`, checks the Windows
+`Get-DiskImage` association, File Backed Virtual bus, disk number, UniqueId,
+capacity, sector geometry and boot/system flags, then confirms the opened
+device number through `IOCTL_STORAGE_GET_DEVICE_NUMBER`. It permits writes
+only to the five GPT metadata ranges parsed from that same VHDX; no partition
+data or filesystem data range is writable.
+
+The command has no parameter for a physical disk number or an existing VHDX
+path. It refuses to use a USB host volume or the designated 3 TB test disk as
+the image workspace. If a transaction/recovery check fails, the VHDX and
+journal workspace are retained and the report marks the test `BLOCKED`;
+do not manually delete a retained workspace before reviewing the journal.
+
+The fresh backend/store test models application-object loss and recovery
+from a persisted journal, but it does not terminate a separate process or
+certify sudden power-loss behavior. The journal uses file flush and atomic
+replacement; hardware/controller cache guarantees remain unproven.
 
 
-**Host-volume I/O note:** the VHDX container is an ordinary file on the
-Windows system temporary volume, so that host volume receives normal file
-writes. The test does not open a raw write handle to any PhysicalDrive; all
-GPT/NTFS block operations target the newly created File Backed Virtual disk.
-The designated 3 TB USB test disk is excluded by serial and bus-type checks.
+**Host-volume I/O note:** the VHDX container and transaction journals are
+ordinary files on the Windows system temporary volume, so that host volume
+receives normal file writes. The transaction backend opens a raw Windows disk
+device handle only after verifying that it maps to the newly created
+**File Backed Virtual** disk; it does not open the host's physical hardware disk.
+The report distinguishes `raw_device_write_attempted` from
+`raw_physical_disk_write_attempted`. The designated 3 TB USB test disk is
+excluded by serial and bus-type checks.
