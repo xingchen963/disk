@@ -541,23 +541,28 @@ class MainWindowConstructionTests(unittest.TestCase):
         finally:
             window.close()
 
-    def test_indexed_ntfs_search_uses_debounce_after_snapshot_exists(self):
+    def test_indexed_ntfs_search_starts_only_on_enter_or_search_button(self):
         window = MainWindow()
         try:
             window._browser_kind = "windows"
-            window._browser_root = "C:\\"
-            window._browser_ntfs_db_path = "C:\\Index Cache\\C_TEST.sqlite3"
-            with patch("diskrescue.workbench.os.path.isfile", return_value=True):
-                window._schedule_indexed_ntfs_search("project")
-            self.assertTrue(window.file_search_debounce_timer.isActive())
-            self.assertEqual(window.file_search_debounce_timer.interval(), 220)
+            window._browser_root = "C:\\\\"
+            window.file_search_edit.setEnabled(True)
+            window.file_search_button.setEnabled(True)
 
-            window.file_search_debounce_timer.stop()
-            window._browser_ntfs_db_path = ""
-            window._schedule_indexed_ntfs_search("project")
-            self.assertFalse(window.file_search_debounce_timer.isActive())
+            with patch.object(window, "_start_directory_search") as start_search:
+                # Typing or completing the query must not launch a search.
+                window.file_search_edit.setText("project")
+                start_search.assert_not_called()
+
+                # Enter is an explicit search request.
+                window.file_search_edit.returnPressed.emit()
+                start_search.assert_called_once_with("project", force_rebuild=False)
+
+                # The Search button is the other explicit trigger.
+                start_search.reset_mock()
+                window.file_search_button.clicked.emit()
+                start_search.assert_called_once_with("project", force_rebuild=False)
         finally:
-            window.file_search_debounce_timer.stop()
             window.close()
 
     def test_hfs_catalog_browser_navigates_into_subfolders(self):
