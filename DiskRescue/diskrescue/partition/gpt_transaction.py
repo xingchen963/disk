@@ -6,11 +6,16 @@ The journal implementation in this module is intentionally in-memory only.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
+import os
 import struct
+import tempfile
 import threading
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Iterable
 
 from .models import PartitionLayout, PartitionTableType
@@ -155,6 +160,157 @@ class GPTRestoreJournal:
     error: str = ""
 
 
+def _journal_payload(journal: GPTRestoreJournal) -> dict:
+    return {
+        "format_version": 1,
+        "transaction_id": journal.transaction_id,
+        "device_path": journal.device_path,
+        "model": journal.model,
+        "serial": journal.serial,
+        "disk_size_bytes": journal.disk_size_bytes,
+        "logical_sector_size": journal.logical_sector_size,
+        "physical_sector_size": journal.physical_sector_size,
+        "state": journal.state,
+        "attempted_indices": list(journal.attempted_indices),
+        "completed_indices": list(journal.completed_indices),
+        "error": journal.error,
+        "extents": [
+            {
+                "start_bytes": extent.start_bytes,
+                "original_data_base64": base64.b64encode(extent.original_data).decode("ascii"),
+                "original_sha256": extent.original_sha256,
+                "target_sha256": extent.target_sha256,
+            }
+            for extent in journal.extents
+        ],
+    }
+
+
+def _canonical_journal_json(value: dict) -> bytes:
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+
+
+def _validate_journal(journal: GPTRestoreJournal) -> tuple[str, ...]:
+    errors = []
+    if not journal.transaction_id or len(journal.transaction_id) > 128:
+        errors.append("journal transaction ID is missing or too long")
+    if not journal.device_path.strip() or not journal.serial.strip():
+        errors.append("journal disk identity is incomplete")
+    if journal.disk_size_bytes <= 0 or journal.logical_sector_size <= 0:
+        errors.append("journal disk geometry is invalid")
+    if (
+        journal.physical_sector_size <= 0
+        or journal.logical_sector_size <= 0
+        or journal.physical_sector_size % max(1, journal.logical_sector_size)
+    ):
+        errors.append("journal physical/logical sector geometry is invalid")
+    if journal.disk_size_bytes % max(1, journal.logical_sector_size):
+        errors.append("journal disk size is not sector-aligned")
+    if journal.state not in (
+        JOURNAL_PREPARED, JOURNAL_COMMITTED, JOURNAL_ROLLED_BACK,
+        JOURNAL_RECOVERY_REQUIRED,
+    ):
+        errors.append("journal state is not recognized")
+    if len(journal.extents) != 5:
+        errors.append("GPT transaction journal must contain exactly five GPT metadata extents")
+
+    previous_end = -1
+    total_bytes = 0
+    sector = max(1, journal.logical_sector_size)
+    for index, extent in enumerate(sorted(journal.extents, key=lambda item: item.start_bytes), 1):
+        data = extent.original_data
+        if not data or len(data) % sector or extent.start_bytes % sector:
+            errors.append(f"journal extent {index} is empty or not sector-aligned")
+        if extent.start_bytes < 0 or extent.start_bytes + len(data) > journal.disk_size_bytes:
+            errors.append(f"journal extent {index} lies outside disk bounds")
+        if extent.start_bytes < previous_end:
+            errors.append(f"journal extent {index} overlaps a previous extent")
+        previous_end = max(previous_end, extent.start_bytes + len(data))
+        if _sha256(data) != extent.original_sha256:
+            errors.append(f"journal extent {index} preimage SHA-256 mismatch")
+        if len(extent.target_sha256) != 64:
+            errors.append(f"journal extent {index} target SHA-256 is malformed")
+        total_bytes += len(data)
+    if total_bytes > 64 * 1024 * 1024:
+        errors.append("journal preimage exceeds the 64 MiB safety limit")
+
+    attempted = tuple(journal.attempted_indices)
+    completed = tuple(journal.completed_indices)
+    valid_indices = set(range(len(journal.extents)))
+    if len(set(attempted)) != len(attempted) or any(i not in valid_indices for i in attempted):
+        errors.append("journal attempted extent indices are invalid")
+    if len(set(completed)) != len(completed) or any(i not in set(attempted) for i in completed):
+        errors.append("journal completed extent indices are invalid")
+    if len(journal.error) > 4096:
+        errors.append("journal error detail exceeds the size limit")
+    return tuple(dict.fromkeys(errors))
+
+
+def _serialize_journal(journal: GPTRestoreJournal) -> bytes:
+    errors = _validate_journal(journal)
+    if errors:
+        raise TransactionSafetyError("invalid GPT transaction journal: " + "; ".join(errors))
+    payload = _journal_payload(journal)
+    manifest = hashlib.sha256(_canonical_journal_json(payload)).hexdigest()
+    document = _canonical_journal_json({
+        "payload": payload,
+        "manifest_sha256": manifest,
+    })
+    if len(document) > 96 * 1024 * 1024:
+        raise TransactionSafetyError("serialized GPT transaction journal exceeds the size limit")
+    return document
+
+
+def _deserialize_journal(document: bytes) -> GPTRestoreJournal:
+    raw = bytes(document or b"")
+    if not raw or len(raw) > 96 * 1024 * 1024:
+        raise TransactionSafetyError("GPT transaction journal is empty or exceeds the size limit")
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+        payload = parsed["payload"]
+        if int(payload.get("format_version", 0)) != 1:
+            raise TransactionSafetyError("unsupported GPT transaction journal format version")
+        expected_manifest = str(parsed["manifest_sha256"])
+        actual_manifest = hashlib.sha256(_canonical_journal_json(payload)).hexdigest()
+        if actual_manifest != expected_manifest:
+            raise TransactionSafetyError("GPT transaction journal manifest SHA-256 mismatch")
+        extents = tuple(
+            GPTJournalExtent(
+                start_bytes=int(item["start_bytes"]),
+                original_data=base64.b64decode(
+                    item["original_data_base64"], validate=True
+                ),
+                original_sha256=str(item["original_sha256"]),
+                target_sha256=str(item["target_sha256"]),
+            )
+            for item in payload["extents"]
+        )
+        journal = GPTRestoreJournal(
+            transaction_id=str(payload["transaction_id"]),
+            device_path=str(payload["device_path"]),
+            model=str(payload["model"]),
+            serial=str(payload["serial"]),
+            disk_size_bytes=int(payload["disk_size_bytes"]),
+            logical_sector_size=int(payload["logical_sector_size"]),
+            physical_sector_size=int(payload["physical_sector_size"]),
+            extents=extents,
+            state=str(payload["state"]),
+            attempted_indices=tuple(int(i) for i in payload["attempted_indices"]),
+            completed_indices=tuple(int(i) for i in payload["completed_indices"]),
+            error=str(payload.get("error") or ""),
+        )
+    except TransactionSafetyError:
+        raise
+    except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        raise TransactionSafetyError(f"GPT transaction journal is malformed: {exc}") from exc
+    errors = _validate_journal(journal)
+    if errors:
+        raise TransactionSafetyError("GPT transaction journal verification failed: " + "; ".join(errors))
+    return journal
+
+
 class InMemoryGPTJournalStore:
     """Process-local journal store used only by virtual-disk tests.
 
@@ -185,6 +341,97 @@ class InMemoryGPTJournalStore:
             if self._journal is None or self._journal.transaction_id != journal.transaction_id:
                 raise TransactionSafetyError("transaction journal identity changed")
             self._journal = journal
+
+
+class FileGPTJournalStore:
+    """Atomic file-backed journal for process-restart recovery tests.
+
+    The complete pre-transaction metadata image is stored in the journal before
+    the first target write. Each state update uses a same-directory temporary
+    file, file fsync, and atomic replacement. This improves crash consistency,
+    but this test journal is not yet a certified power-loss-safe storage layer.
+    """
+
+    def __init__(self, path: str | os.PathLike[str]) -> None:
+        candidate = Path(path).expanduser()
+        if not candidate.is_absolute():
+            raise TransactionSafetyError("GPT transaction journal path must be absolute")
+        if not candidate.parent.exists() or not candidate.parent.is_dir():
+            raise TransactionSafetyError("GPT transaction journal directory does not exist")
+        if candidate.exists() and candidate.is_dir():
+            raise TransactionSafetyError("GPT transaction journal path points to a directory")
+        if candidate.is_symlink():
+            raise TransactionSafetyError("GPT transaction journal path must not be a symbolic link")
+        self.path = candidate
+        self._lock = threading.RLock()
+
+    def load(self) -> GPTRestoreJournal | None:
+        with self._lock:
+            if not self.path.exists():
+                return None
+            try:
+                raw = self.path.read_bytes()
+            except OSError as exc:
+                raise TransactionSafetyError(f"cannot read GPT transaction journal: {exc}") from exc
+            return _deserialize_journal(raw)
+
+    def _write_atomic(self, journal: GPTRestoreJournal) -> None:
+        document = _serialize_journal(journal)
+        fd = None
+        temp_path = None
+        try:
+            fd, name = tempfile.mkstemp(
+                prefix=f".{self.path.name}.",
+                suffix=".tmp",
+                dir=str(self.path.parent),
+            )
+            temp_path = Path(name)
+            with os.fdopen(fd, "wb") as stream:
+                fd = None
+                stream.write(document)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp_path, self.path)
+            temp_path = None
+            if os.name != "nt":
+                try:
+                    directory_fd = os.open(str(self.path.parent), os.O_RDONLY)
+                    try:
+                        os.fsync(directory_fd)
+                    finally:
+                        os.close(directory_fd)
+                except OSError:
+                    # Some filesystems do not support directory fsync. The
+                    # journal file itself was still flushed before replacement.
+                    pass
+        except OSError as exc:
+            raise TransactionSafetyError(f"cannot persist GPT transaction journal: {exc}") from exc
+        finally:
+            if fd is not None:
+                os.close(fd)
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def prepare(self, journal: GPTRestoreJournal) -> None:
+        with self._lock:
+            existing = self.load()
+            if existing and existing.state in (
+                JOURNAL_PREPARED, JOURNAL_RECOVERY_REQUIRED
+            ):
+                raise TransactionSafetyError(
+                    "an unresolved file-backed transaction journal already exists"
+                )
+            self._write_atomic(journal)
+
+    def save(self, journal: GPTRestoreJournal) -> None:
+        with self._lock:
+            existing = self.load()
+            if existing is None or existing.transaction_id != journal.transaction_id:
+                raise TransactionSafetyError("file-backed transaction journal identity changed")
+            self._write_atomic(journal)
 
 
 @dataclass(frozen=True)
@@ -391,7 +638,7 @@ def restore_gpt_backup_to_virtual_disk(
     expected_layout: PartitionLayout,
     backend: SparseMemoryVirtualDisk,
     *,
-    journal_store: InMemoryGPTJournalStore,
+    journal_store: InMemoryGPTJournalStore | FileGPTJournalStore,
 ) -> GPTRestoreTransactionResult:
     """Restore a verified GPT backup to a sparse virtual disk with rollback.
 
@@ -402,9 +649,9 @@ def restore_gpt_backup_to_virtual_disk(
         raise VirtualDiskOnlyError(
             "GPT restore transactions are restricted to SparseMemoryVirtualDisk"
         )
-    if type(journal_store) is not InMemoryGPTJournalStore:
+    if type(journal_store) not in (InMemoryGPTJournalStore, FileGPTJournalStore):
         raise VirtualDiskOnlyError(
-            "this transaction implementation requires an explicit in-memory test journal"
+            "this transaction implementation requires an explicit supported test journal"
         )
     store = journal_store
 
@@ -531,16 +778,16 @@ def restore_gpt_backup_to_virtual_disk(
 
 def recover_interrupted_gpt_restore(
     backend: SparseMemoryVirtualDisk,
-    journal_store: InMemoryGPTJournalStore,
+    journal_store: InMemoryGPTJournalStore | FileGPTJournalStore,
 ) -> GPTRestoreTransactionResult:
     """Roll an unresolved virtual-disk transaction back to its preimage."""
     if type(backend) is not SparseMemoryVirtualDisk:
         raise VirtualDiskOnlyError(
             "interrupted GPT recovery is restricted to SparseMemoryVirtualDisk"
         )
-    if type(journal_store) is not InMemoryGPTJournalStore:
+    if type(journal_store) not in (InMemoryGPTJournalStore, FileGPTJournalStore):
         raise VirtualDiskOnlyError(
-            "interrupted GPT recovery requires the in-memory test journal"
+            "interrupted GPT recovery requires a supported test journal"
         )
     journal = journal_store.load()
     if journal is None or journal.state not in (
