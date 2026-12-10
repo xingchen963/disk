@@ -482,6 +482,7 @@ def run_windows_vhdx_integration_test(
             "gpt_volume_exclusive_lock": transactions["volume_locking"]["volume_lock_acquired"],
             "gpt_volume_dismount": transactions["volume_locking"]["volume_dismount_completed"],
             "gpt_raw_device_exclusive_handle": transactions["volume_locking"]["raw_disk_handle_exclusive"],
+            "gpt_post_lock_gpt_revalidation": transactions["volume_locking"]["post_lock_gpt_revalidation"],
             "gpt_volume_unlock_and_reopen": transactions["volume_locking"]["unlock_reopen_verified"],
             "gpt_transaction_commit": transactions["commit"]["status"] == "COMMITTED",
             "gpt_transaction_rollback": transactions["rollback"]["status"] == "ROLLED_BACK",
