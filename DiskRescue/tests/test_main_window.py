@@ -365,12 +365,14 @@ class MainWindowConstructionTests(unittest.TestCase):
             partition_map.set_data(
                 [
                     {
+                        "Offset": 0,
                         "Size": 600,
                         "SizeUsed": 200,
                         "SizeRemaining": 400,
                         "DriveLetter": "D",
                     },
                     {
+                        "Offset": 600,
                         "Size": 300,
                         "SizeUsed": 100,
                         "SizeRemaining": 200,
