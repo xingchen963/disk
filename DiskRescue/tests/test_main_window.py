@@ -306,8 +306,6 @@ class MainWindowConstructionTests(unittest.TestCase):
             partition_map.close()
 
     def test_map_context_menu_requests_creation_for_the_clicked_extent_only(self):
-        from PySide6.QtWidgets import QMenu
-
         partition_map = PartitionMap()
         requested = []
         try:
@@ -320,9 +318,8 @@ class MainWindowConstructionTests(unittest.TestCase):
             }
             partition_map.new_partition_requested.connect(requested.append)
             with patch.object(
-                QMenu,
-                "exec",
-                autospec=True,
+                partition_map,
+                "_exec_context_menu",
                 side_effect=lambda menu, *args: menu.actions()[0].trigger(),
             ):
                 partition_map._show_segment_context_menu(target, QPoint(10, 10))
@@ -334,8 +331,6 @@ class MainWindowConstructionTests(unittest.TestCase):
 
 
     def test_partition_context_menu_lists_but_disables_unimplemented_writes(self):
-        from PySide6.QtWidgets import QMenu
-
         partition_map = PartitionMap()
         captured = []
         target = {
@@ -346,9 +341,8 @@ class MainWindowConstructionTests(unittest.TestCase):
         }
         try:
             with patch.object(
-                QMenu,
-                "exec",
-                autospec=True,
+                partition_map,
+                "_exec_context_menu",
                 side_effect=lambda menu, *args: captured.extend(
                     (action.text(), action.isEnabled(), action.toolTip())
                     for action in menu.actions()
