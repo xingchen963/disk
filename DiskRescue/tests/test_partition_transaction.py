@@ -134,6 +134,41 @@ class TransactionPreflightTests(unittest.TestCase):
         self.assertFalse(report.passed)
         self.assertTrue(any("expected target layout fingerprint" in blocker for blocker in report.blockers))
 
+    def test_preflight_rejects_copy_plan_without_source_fingerprint_or_layout(self):
+        target = make_layout(
+            disk=make_disk(r"\\.\PhysicalDrive8", "TARGET-001"),
+        )
+        result = plan_copy(self.layout, 1, target, MIB)
+        self.assertTrue(result.valid, result.errors)
+
+        incomplete = replace(
+            result.plan,
+            metadata={
+                key: value
+                for key, value in result.plan.metadata.items()
+                if key != "source_layout_fingerprint"
+            },
+        )
+        with_layout = verify_transaction_preflight(
+            target, incomplete, source_layout=self.layout
+        )
+        self.assertFalse(with_layout.passed)
+        self.assertTrue(any("source layout fingerprint" in item for item in with_layout.blockers))
+
+        without_layout = verify_transaction_preflight(target, result.plan)
+        self.assertFalse(without_layout.passed)
+        self.assertTrue(any("fresh source layout" in item for item in without_layout.blockers))
+
+    def test_preflight_requires_byte_ranges_for_partition_mutations(self):
+        incomplete = replace(
+            self.plan,
+            target_start_bytes=None,
+            target_size_bytes=None,
+        )
+        report = verify_transaction_preflight(self.layout, incomplete)
+        self.assertFalse(report.passed)
+        self.assertTrue(any("complete target byte range" in item for item in report.blockers))
+
     def test_preflight_rechecks_copy_source_and_target_layouts(self):
         target = make_layout(
             disk=make_disk(r"\\.\PhysicalDrive8", "TARGET-001"),

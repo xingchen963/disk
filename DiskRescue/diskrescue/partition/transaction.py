@@ -97,10 +97,12 @@ def verify_transaction_preflight(
         blockers.append("target layout fingerprint changed; discard and rebuild the operation plan")
 
     source_fingerprint = str(plan.metadata.get("source_layout_fingerprint") or "").strip()
-    if source_fingerprint:
+    if plan.operation is OperationType.COPY:
+        if not source_fingerprint:
+            blockers.append("copy plan is missing its expected source layout fingerprint")
         if source_layout is None:
             blockers.append("a fresh source layout is required to validate this copy operation")
-        else:
+    if source_fingerprint and source_layout is not None:
             if not source_layout.geometry_verified:
                 blockers.append("source partition-table geometry is not verified")
             try:
@@ -121,10 +123,11 @@ def verify_transaction_preflight(
             ):
                 blockers.append("copy source serial number does not match the planned source")
 
-    partition_layout = source_layout if source_fingerprint and source_layout else layout
+    partition_layout = source_layout if plan.operation is OperationType.COPY else layout
     missing = [
         number for number in plan.source_partition_numbers
-        if not any(part.number == number for part in partition_layout.partitions)
+        if partition_layout is not None
+        and not any(part.number == number for part in partition_layout.partitions)
     ]
     if missing:
         blockers.append(
@@ -152,6 +155,14 @@ def verify_transaction_preflight(
                     for item in free_extents
                 ):
                     blockers.append("operation target is no longer inside one verified free extent")
+
+    range_required = {
+        OperationType.CREATE, OperationType.DELETE, OperationType.RESIZE,
+        OperationType.MOVE, OperationType.MERGE, OperationType.SPLIT,
+        OperationType.COPY,
+    }
+    if plan.operation in range_required and (start is None or size is None):
+        blockers.append("operation requires a complete target byte range")
 
     unique_blockers = tuple(dict.fromkeys(blockers))
     if not unique_blockers:
