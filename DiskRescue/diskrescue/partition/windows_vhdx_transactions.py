@@ -75,7 +75,7 @@ def _run_powershell(command: str) -> dict[str, Any]:
             f"PowerShell command failed (exit {proc.returncode}): {detail}"
         )
 
-    output = (proc.stdout or "").strip().lstrip("\\ufeff")
+    output = (proc.stdout or "").strip().lstrip("\ufeff")
     if not output:
         detail = proc.stderr.strip() or "PowerShell returned empty stdout"
         raise WindowsVHDXTransactionTestError(
