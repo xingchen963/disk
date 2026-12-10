@@ -364,6 +364,15 @@ def run_vhdx_gpt_transaction_integration(
         drive_letter=drive_letter,
         expected_size_bytes=expected_size_bytes,
     )
+    raw_volume_paths = access_path_result.get("volume_paths") or []
+    if isinstance(raw_volume_paths, str):
+        raw_volume_paths = [raw_volume_paths]
+    volume_paths = tuple(str(item).rstrip("\\") for item in raw_volume_paths)
+    volume_locking_result = _verify_vhdx_volume_locking(
+        image_path=image,
+        expected_size_bytes=expected_size_bytes,
+        volume_paths=volume_paths,
+    )
 
     commit_result: dict[str, Any] = {}
     rollback_result: dict[str, Any] = {}
@@ -540,6 +549,7 @@ def run_vhdx_gpt_transaction_integration(
         "result": "PASS",
         "drive_letter_unmounted_before_raw_writes": True,
         "volume_access_path": access_path_result,
+        "volume_locking": volume_locking_result,
         "backend": "WindowsVHDXDiskBackend",
         "allowed_write_extent_count": len(backup.extents),
         "allowed_write_extents": [
