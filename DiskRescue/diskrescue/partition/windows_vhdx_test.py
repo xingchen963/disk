@@ -384,12 +384,17 @@ def _detach_vhdx(image_path: Path) -> None:
 def run_windows_vhdx_integration_test(
     *,
     confirmed_vhdx_only: bool,
+    confirmed_gpt_transaction_vhdx_only: bool = False,
     size_mib: int = DEFAULT_SIZE_MIB,
 ) -> dict[str, Any]:
-    """Create, use and remove a new VHDX. Never accepts a physical disk target."""
+    """Create, transact on, and remove a newly-created disposable VHDX only."""
     if not confirmed_vhdx_only:
         raise WindowsVHDXTestError(
             "explicit opt-in required: pass --confirm-vhdx-only"
+        )
+    if not confirmed_gpt_transaction_vhdx_only:
+        raise WindowsVHDXTestError(
+            "explicit GPT transaction opt-in required: pass --confirm-gpt-transaction-vhdx-only"
         )
     if os.name != "nt":
         raise WindowsVHDXTestError("Windows VHDX integration test is Windows-only")
@@ -553,12 +558,20 @@ def run_windows_vhdx_integration_test(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Create and test a disposable Windows VHDX; no physical-disk target is accepted."
+        description=(
+            "Create a disposable VHDX and test GPT transaction commit/rollback/recovery; "
+            "no physical-hardware disk target is accepted."
+        )
     )
     parser.add_argument(
         "--confirm-vhdx-only",
         action="store_true",
-        help="Explicitly authorize creation/formatting of a new disposable VHDX only.",
+        help="Confirm creation, GPT initialization, NTFS formatting and deletion of a new disposable VHDX only.",
+    )
+    parser.add_argument(
+        "--confirm-gpt-transaction-vhdx-only",
+        action="store_true",
+        help="Separately confirm GPT metadata transaction writes, injected failures, rollback and recovery on that disposable VHDX only.",
     )
     parser.add_argument(
         "--size-mib",
@@ -570,6 +583,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         report = run_windows_vhdx_integration_test(
             confirmed_vhdx_only=args.confirm_vhdx_only,
+            confirmed_gpt_transaction_vhdx_only=args.confirm_gpt_transaction_vhdx_only,
             size_mib=args.size_mib,
         )
     except (WindowsVHDXTestError, OSError, ValueError, subprocess.SubprocessError) as exc:
