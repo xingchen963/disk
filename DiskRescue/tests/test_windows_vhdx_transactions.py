@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from diskrescue.partition.windows_vhdx_transactions import (
     WindowsVHDXTransactionTestError,
+    _remove_generated_volume_access_path,
     _run_powershell,
 )
 
@@ -33,6 +34,29 @@ class WindowsVHDXPowerShellResultTests(unittest.TestCase):
                 create=True,
             ),
         )
+
+    def test_drive_letter_removal_uses_volume_path_from_get_volume(self):
+        guid = r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}"
+        with patch(
+            "diskrescue.partition.windows_vhdx_transactions._run_powershell",
+            return_value={
+                "removed": True,
+                "disk_number": 3,
+                "volume_paths": [guid],
+                "unique_id": "test-vhdx",
+            },
+        ) as powershell:
+            result = _remove_generated_volume_access_path(
+                r"C:\Windows\Temp\DiskRescue-VHDX-Test-"
+                r"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\DiskRescue-Disposable.vhdx",
+                drive_letter="H",
+                expected_size_bytes=128 * 1024 * 1024,
+            )
+        self.assertTrue(result["removed"])
+        command = powershell.call_args.args[0]
+        self.assertIn("Get-Volume -Partition $partition", command)
+        self.assertIn("$volumes[0].Path", command)
+        self.assertIn("-AccessPath ($letter + ':')", command)
 
     def test_powershell_json_object_is_returned(self):
         completed = subprocess.CompletedProcess(
