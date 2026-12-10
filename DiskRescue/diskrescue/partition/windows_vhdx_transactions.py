@@ -312,7 +312,7 @@ def run_vhdx_gpt_transaction_integration(
     rollback_backend = WindowsVHDXDiskBackend(
         image,
         expected_size_bytes=expected_size_bytes,
-        fail_on_write_numbers={3},
+        fail_after_write_numbers={6},
     )
     try:
         _damage_only_unused_pmbr_disk_signature(rollback_backend)
@@ -335,7 +335,7 @@ def run_vhdx_gpt_transaction_integration(
         rollback_result = {
             "status": rolled_back.status,
             "journal_state": rollback_journal.load().state,
-            "injected_write_failure": True,
+            "injected_post_write_failure_after_pmbr_write": True,
             "pre_transaction_image_restored": True,
             "rollback_extent_count": rolled_back.rollback_extent_count,
             "virtual_disk_write_attempted": rolled_back.virtual_disk_write_attempted,
@@ -348,7 +348,8 @@ def run_vhdx_gpt_transaction_integration(
     recovery_backend = WindowsVHDXDiskBackend(
         image,
         expected_size_bytes=expected_size_bytes,
-        fail_on_write_numbers={3, 4},
+        fail_after_write_numbers={6},
+        fail_on_write_numbers={7},
     )
     recovery_journal_path = workspace_path / "interrupted-journal.json"
     try:
@@ -415,6 +416,10 @@ def run_vhdx_gpt_transaction_integration(
                 "recovery_status": recovered.status,
                 "fresh_backend_and_journal_store": True,
                 "recovery_preimage_verified": True,
+                "injected_post_write_failure_after_pmbr_write": True,
+                "injected_rollback_failure_on_pmbr": True,
+                "virtual_disk_write_attempted": recovered.virtual_disk_write_attempted,
+                "raw_device_write_attempted": recovered.raw_device_write_attempted,
                 "physical_disk_write_attempted": recovered.physical_disk_write_attempted,
             }
             final_result = {
