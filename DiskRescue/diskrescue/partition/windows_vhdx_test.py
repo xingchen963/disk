@@ -1,0 +1,498 @@
+"""Opt-in Windows VHDX integration test.
+
+A fresh temporary VHDX is created by DiskPart, attached, verified through
+Get-DiskImage -> Get-Disk, initialized as GPT, formatted as NTFS, exercised
+with a checksummed test file, parsed read-only, and detached/deleted.
+
+This module never accepts a physical-disk number or an existing image path.
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Any
+
+from ..disk_layout import _RawDisk
+from .tables.gpt import parse_gpt
+
+DEFAULT_SIZE_MIB = 128
+MIN_SIZE_MIB = 64
+MAX_SIZE_MIB = 512
+PROTECTED_TEST_DISK_SERIAL = "BB3931010220"
+ALLOWED_VHD_BUS = "filebackedvirtual"
+
+
+class WindowsVHDXTestError(RuntimeError):
+    """The disposable VHDX integration test could not continue safely."""
+
+
+def _ps_quote(value: str) -> str:
+    """Quote one literal PowerShell string."""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _validate_size_mib(value: int) -> int:
+    size = int(value)
+    if size < MIN_SIZE_MIB or size > MAX_SIZE_MIB:
+        raise WindowsVHDXTestError(
+            f"VHDX test size must be between {MIN_SIZE_MIB} and {MAX_SIZE_MIB} MiB"
+        )
+    return size
+
+
+def _normalized(value: Any) -> str:
+    return "".join(ch for ch in str(value or "").casefold() if ch.isalnum())
+
+
+def _validate_host_volume(record: dict[str, Any]) -> None:
+    drive = str(record.get("drive_letter") or "").rstrip(":").upper()
+    if not drive:
+        raise WindowsVHDXTestError("temporary VHDX workspace has no local drive letter")
+    if int(record.get("drive_type") or 0) != 3:
+        raise WindowsVHDXTestError("temporary VHDX workspace must be on a local fixed volume")
+    filesystem = str(record.get("filesystem") or "").strip().casefold()
+    if filesystem not in {"ntfs", "refs"}:
+        raise WindowsVHDXTestError("temporary VHDX workspace requires NTFS or ReFS")
+    serial = str(record.get("serial_number") or "").strip()
+    if serial and serial.casefold() == PROTECTED_TEST_DISK_SERIAL.casefold():
+        raise WindowsVHDXTestError(
+            "temporary VHDX workspace is on the protected 3 TB USB test disk"
+        )
+    if str(record.get("bus_type") or "").strip().casefold() == "usb":
+        raise WindowsVHDXTestError("temporary VHDX workspace cannot be hosted on a USB disk")
+
+
+def _validate_attached_vhd_record(
+    record: dict[str, Any],
+    *,
+    expected_path: str,
+    expected_size_bytes: int,
+) -> None:
+    observed_path = os.path.normcase(os.path.abspath(str(record.get("image_path") or "")))
+    wanted_path = os.path.normcase(os.path.abspath(expected_path))
+    if observed_path != wanted_path:
+        raise WindowsVHDXTestError("attached virtual disk image path does not match the newly created VHDX")
+    if not bool(record.get("attached")):
+        raise WindowsVHDXTestError("Windows does not report the test VHDX as attached")
+    if _normalized(record.get("bus_type")) != ALLOWED_VHD_BUS:
+        raise WindowsVHDXTestError(
+            f"Windows disk bus is not File Backed Virtual: {record.get('bus_type')!r}"
+        )
+    if bool(record.get("is_boot")) or bool(record.get("is_system")):
+        raise WindowsVHDXTestError("the attached VHDX was unexpectedly marked boot/system")
+    if int(record.get("number", -1)) < 0:
+        raise WindowsVHDXTestError("Windows returned an invalid VHDX disk number")
+    if int(record.get("size_bytes") or 0) != int(expected_size_bytes):
+        raise WindowsVHDXTestError("attached VHDX capacity does not match the requested test size")
+    logical = int(record.get("logical_sector_size") or 0)
+    physical = int(record.get("physical_sector_size") or 0)
+    if logical < 512 or physical < logical or physical % logical:
+        raise WindowsVHDXTestError("attached VHDX sector geometry is invalid")
+
+
+def _run_hidden(
+    command: list[str],
+    *,
+    timeout: int = 60,
+    input_text: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    startupinfo = None
+    creationflags = 0
+    if os.name == "nt":
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
+        creationflags = subprocess.CREATE_NO_WINDOW
+    return subprocess.run(
+        command,
+        input=input_text,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        startupinfo=startupinfo,
+        creationflags=creationflags,
+    )
+
+
+def _run_powershell_json(command: str, *, timeout: int = 45) -> dict[str, Any] | list[Any]:
+    proc = _run_hidden([
+        "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive",
+        "-ExecutionPolicy", "Bypass", "-Command",
+        "$ErrorActionPreference = 'Stop'; " + command,
+    ], timeout=timeout)
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or proc.stdout.strip() or f"PowerShell exit code {proc.returncode}"
+        raise WindowsVHDXTestError(detail)
+    try:
+        result = json.loads(proc.stdout or "null")
+    except json.JSONDecodeError as exc:
+        raise WindowsVHDXTestError(f"PowerShell JSON response is invalid: {exc}") from exc
+    return result
+
+
+def _run_powershell(command: str, *, timeout: int = 45) -> None:
+    proc = _run_hidden([
+        "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive",
+        "-ExecutionPolicy", "Bypass", "-Command",
+        "$ErrorActionPreference = 'Stop'; " + command,
+    ], timeout=timeout)
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or proc.stdout.strip() or f"PowerShell exit code {proc.returncode}"
+        raise WindowsVHDXTestError(detail)
+
+
+def _is_admin() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except (AttributeError, OSError):
+        return False
+
+
+def _host_volume_for_path(path: Path) -> dict[str, Any]:
+    drive = path.drive.rstrip(":").upper()
+    if len(drive) != 1 or not drive.isalpha():
+        raise WindowsVHDXTestError("temporary directory is not on a drive-letter volume")
+    command = (
+        f"$letter = {_ps_quote(drive)}; "
+        "$vol = Get-Volume -DriveLetter $letter -ErrorAction Stop; "
+        "$partitions = @(Get-Partition -DriveLetter $letter -ErrorAction Stop); "
+        "$disks = @($partitions | Get-Disk -ErrorAction Stop | Select-Object -Unique); "
+        "if ($disks.Count -ne 1) { throw 'temporary volume does not map to exactly one disk' }; "
+        "$disk = $disks[0]; "
+        "$logical = Get-CimInstance Win32_LogicalDisk -Filter ('DeviceID=' + "
+        "'\"' + $letter + ':\"') -ErrorAction Stop; "
+        "[pscustomobject]@{ drive_letter = $letter; drive_type = [int]$logical.DriveType; "
+        "filesystem = [string]$vol.FileSystem; serial_number = [string]$disk.SerialNumber; "
+        "bus_type = [string]$disk.BusType; disk_number = [int]$disk.Number } "
+        "| ConvertTo-Json -Compress"
+    )
+    record = _run_powershell_json(command)
+    if not isinstance(record, dict):
+        raise WindowsVHDXTestError("Windows returned an invalid temporary-volume identity")
+    _validate_host_volume(record)
+    return record
+
+
+def _diskpart_create_attach(image_path: Path, script_path: Path) -> str:
+    escaped = str(image_path).replace('"', '""')
+    commands = (
+        f'create vdisk file="{escaped}" maximum={DEFAULT_SIZE_MIB} type=expandable\r\n'
+        f'select vdisk file="{escaped}"\r\n'
+        "attach vdisk\r\n"
+        "exit\r\n"
+    )
+    script_path.write_text(commands, encoding="utf-8")
+    proc = _run_hidden(["diskpart.exe", "/s", str(script_path)], timeout=120)
+    output = "\n".join(part for part in (proc.stdout, proc.stderr) if part).strip()
+    if proc.returncode != 0:
+        raise WindowsVHDXTestError(
+            f"DiskPart failed to create/attach the temporary VHDX (exit {proc.returncode}): {output}"
+        )
+    return output
+
+
+def _get_attached_vhd_record(image_path: Path) -> dict[str, Any]:
+    quoted = _ps_quote(str(image_path))
+    command = (
+        f"$image = Get-DiskImage -ImagePath {quoted} -ErrorAction Stop; "
+        "if (-not $image.Attached) { throw 'temporary VHDX is not attached' }; "
+        "$disks = @($image | Get-Disk -ErrorAction Stop); "
+        "if ($disks.Count -ne 1) { throw 'VHDX does not map to exactly one Windows disk' }; "
+        "$disk = $disks[0]; "
+        "[pscustomobject]@{ image_path = [string]$image.ImagePath; "
+        "attached = [bool]$image.Attached; number = [int]$disk.Number; "
+        "bus_type = [string]$disk.BusType; size_bytes = [int64]$disk.Size; "
+        "logical_sector_size = [int]$disk.LogicalSectorSize; "
+        "physical_sector_size = [int]$disk.PhysicalSectorSize; "
+        "is_boot = [bool]$disk.IsBoot; is_system = [bool]$disk.IsSystem; "
+        "is_offline = [bool]$disk.IsOffline; is_read_only = [bool]$disk.IsReadOnly; "
+        "unique_id = [string]$disk.UniqueId } | ConvertTo-Json -Compress"
+    )
+    record = _run_powershell_json(command)
+    if not isinstance(record, dict):
+        raise WindowsVHDXTestError("Windows returned an invalid VHDX disk identity")
+    return record
+
+
+def _initialize_and_format_vhd(record: dict[str, Any]) -> dict[str, Any]:
+    number = int(record["number"])
+    command = (
+        f"$disk = Get-Disk -Number {number} -ErrorAction Stop; "
+        "if ($disk.IsBoot -or $disk.IsSystem) { throw 'refusing to initialize a boot/system disk' }; "
+        "if ([string]$disk.BusType -ne 'File Backed Virtual') { throw 'disk bus changed before initialization' }; "
+        "if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false -ErrorAction Stop }; "
+        "if ($disk.IsReadOnly) { Set-Disk -Number $disk.Number -IsReadOnly $false -ErrorAction Stop }; "
+        f"Initialize-Disk -Number {number} -PartitionStyle GPT -ErrorAction Stop | Out-Null; "
+        f"$partition = New-Partition -DiskNumber {number} -UseMaximumSize -AssignDriveLetter -ErrorAction Stop; "
+        "$partition | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'DiskRescueVHDTest' "
+        "-AllocationUnitSize 4096 -Confirm:$false -Force -ErrorAction Stop | Out-Null; "
+        "$partition = Get-Partition -DiskNumber " + str(number) + " -ErrorAction Stop | "
+        "Where-Object { $_.DriveLetter } | Select-Object -First 1; "
+        "if ($null -eq $partition) { throw 'formatted VHDX partition has no drive letter' }; "
+        "$volume = Get-Volume -DriveLetter $partition.DriveLetter -ErrorAction Stop; "
+        "[pscustomobject]@{ drive_letter = [string]$partition.DriveLetter; "
+        "partition_offset = [int64]$partition.Offset; partition_size = [int64]$partition.Size; "
+        "filesystem = [string]$volume.FileSystem; label = [string]$volume.FileSystemLabel; "
+        "partition_style = [string](Get-Disk -Number " + str(number) + ").PartitionStyle } "
+        "| ConvertTo-Json -Compress"
+    )
+    result = _run_powershell_json(command)
+    if not isinstance(result, dict):
+        raise WindowsVHDXTestError("Windows returned an invalid formatted-volume identity")
+    if str(result.get("filesystem") or "").casefold() != "ntfs":
+        raise WindowsVHDXTestError("Windows did not report NTFS on the VHDX test volume")
+    if str(result.get("partition_style") or "").casefold() != "gpt":
+        raise WindowsVHDXTestError("Windows did not report GPT on the VHDX test disk")
+    if not str(result.get("drive_letter") or "").strip():
+        raise WindowsVHDXTestError("Windows did not assign a drive letter to the VHDX test partition")
+    return result
+
+
+def _verify_raw_gpt(record: dict[str, Any]) -> dict[str, Any]:
+    from ..disk_layout import list_windows_disks
+
+    number = int(record["number"])
+    matches = [row for row in list_windows_disks() if int(row.get("Number", -1)) == number]
+    if len(matches) != 1:
+        raise WindowsVHDXTestError("VHDX disk disappeared or no longer has a unique disk number")
+    current = matches[0]
+    if (
+        _normalized(current.get("BusType")) != ALLOWED_VHD_BUS
+        or int(current.get("Size") or 0) != int(record["size_bytes"])
+        or bool(current.get("IsBoot"))
+        or bool(current.get("IsSystem"))
+        or str(current.get("UniqueId") or "") != str(record.get("unique_id") or "")
+    ):
+        raise WindowsVHDXTestError("VHDX disk identity changed before raw GPT verification")
+
+    raw = _RawDisk(number)
+    try:
+        if raw.handle is None:
+            raise WindowsVHDXTestError(raw.error or "cannot open the attached VHDX for read-only GPT verification")
+        parsed = parse_gpt(
+            raw,
+            int(current.get("LogicalSectorSize") or 512),
+            int(current.get("Size") or 0),
+        )
+    finally:
+        raw.close()
+
+    if parsed is None:
+        raise WindowsVHDXTestError("the attached VHDX does not contain a recognizable GPT")
+    metadata = parsed.get("metadata") or {}
+    checks = {
+        "primary_header_crc32": bool(metadata.get("primary_header_crc_valid")),
+        "primary_entry_array_crc32": bool(metadata.get("primary_entries_crc_valid")),
+        "backup_header_crc32": bool(metadata.get("backup_header_crc_valid")),
+        "backup_entry_array_crc32": bool(metadata.get("backup_entries_crc_valid")),
+        "protective_mbr": bool(metadata.get("protective_mbr_valid")),
+        "primary_backup_consistency": bool(metadata.get("copies_consistent")),
+        "geometry_verified": bool(metadata.get("geometry_verified")),
+        "partition_detected": len(parsed.get("partitions") or []) == 1,
+    }
+    failed = [name for name, passed in checks.items() if not passed]
+    if failed:
+        raise WindowsVHDXTestError("raw GPT verification failed: " + ", ".join(failed))
+    return {
+        "checks": checks,
+        "partition_count": len(parsed.get("partitions") or []),
+        "metadata_extent_count": len(metadata.get("metadata_extents") or []),
+    }
+
+
+def _exercise_volume_file_io(drive_letter: str) -> dict[str, Any]:
+    drive = str(drive_letter or "").strip().rstrip(":")
+    if len(drive) != 1 or not drive.isalpha():
+        raise WindowsVHDXTestError("invalid assigned VHDX volume drive letter")
+    root = Path(f"{drive}:\\")
+    if not root.exists():
+        raise WindowsVHDXTestError("assigned VHDX volume is not accessible")
+    file_path = root / f"DiskRescue-VHDX-IO-{uuid.uuid4().hex}.bin"
+    payload = (b"DiskRescue VHDX integration test\n" + os.urandom(1024 * 1024))
+    digest = hashlib.sha256(payload).hexdigest()
+    try:
+        with file_path.open("xb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        observed = hashlib.sha256(file_path.read_bytes()).hexdigest()
+        if observed != digest:
+            raise WindowsVHDXTestError("VHDX volume file read-back SHA-256 mismatch")
+        return {
+            "file_bytes": len(payload),
+            "sha256": digest,
+            "readback_verified": True,
+        }
+    finally:
+        try:
+            file_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _detach_vhdx(image_path: Path) -> None:
+    quoted = _ps_quote(str(image_path))
+    command = (
+        f"$image = Get-DiskImage -ImagePath {quoted} -ErrorAction SilentlyContinue; "
+        "if ($null -ne $image -and $image.Attached) { "
+        f"Dismount-DiskImage -ImagePath {quoted} -ErrorAction Stop | Out-Null "
+        "}; "
+        f"$check = Get-DiskImage -ImagePath {quoted} -ErrorAction SilentlyContinue; "
+        "if ($null -ne $check -and $check.Attached) { throw 'VHDX remains attached after dismount' }"
+    )
+    _run_powershell(command, timeout=90)
+
+
+def run_windows_vhdx_integration_test(
+    *,
+    confirmed_vhdx_only: bool,
+    size_mib: int = DEFAULT_SIZE_MIB,
+) -> dict[str, Any]:
+    """Create, use and remove a new VHDX. Never accepts a physical disk target."""
+    if not confirmed_vhdx_only:
+        raise WindowsVHDXTestError(
+            "explicit opt-in required: pass --confirm-vhdx-only"
+        )
+    if os.name != "nt":
+        raise WindowsVHDXTestError("Windows VHDX integration test is Windows-only")
+    if not _is_admin():
+        raise WindowsVHDXTestError("run this opt-in integration test from an elevated PowerShell window")
+    size = _validate_size_mib(size_mib)
+    workspace_root = Path(tempfile.gettempdir()).resolve()
+    host_record = _host_volume_for_path(workspace_root)
+    if str(host_record.get("serial_number") or "").casefold() == PROTECTED_TEST_DISK_SERIAL.casefold():
+        raise WindowsVHDXTestError("VHDX workspace is on the protected physical test disk")
+
+    workspace = workspace_root / f"DiskRescue-VHDX-Test-{uuid.uuid4().hex}"
+    workspace.mkdir(parents=False, exist_ok=False)
+    image_path = workspace / "DiskRescue-Disposable.vhdx"
+    script_path = workspace / "create-attach.txt"
+    report: dict[str, Any] = {
+        "result": "BLOCKED",
+        "test_mode": "DISPOSABLE_VHDX_INTEGRATION",
+        "vhdx_path": str(image_path),
+        "requested_size_bytes": size * 1024 * 1024,
+        "host_volume": host_record,
+        "physical_test_disk_serial_excluded": PROTECTED_TEST_DISK_SERIAL,
+        "physical_disk_write_attempted": False,
+        "checks": {},
+        "cleanup": {"detached": False, "image_deleted": False},
+    }
+    attached = False
+    primary_error = ""
+    try:
+        _diskpart_create_attach(image_path, script_path)
+        attached = True
+        record = _get_attached_vhd_record(image_path)
+        expected_size = size * 1024 * 1024
+        _validate_attached_vhd_record(
+            record,
+            expected_path=str(image_path),
+            expected_size_bytes=expected_size,
+        )
+        report["vhdx_disk"] = {
+            key: record.get(key) for key in (
+                "number", "bus_type", "size_bytes", "logical_sector_size",
+                "physical_sector_size", "unique_id",
+            )
+        }
+        formatted = _initialize_and_format_vhd(record)
+        report["formatted_volume"] = formatted
+        file_io = _exercise_volume_file_io(formatted["drive_letter"])
+        report["file_io"] = file_io
+        raw_gpt = _verify_raw_gpt(record)
+        report["raw_gpt"] = raw_gpt
+        report["checks"] = {
+            "new_vhdx_created_and_attached": True,
+            "exact_vhdx_identity_verified": True,
+            "disk_is_file_backed_virtual": True,
+            "not_boot_or_system_disk": True,
+            "gpt_initialized_by_windows": True,
+            "ntfs_volume_formatted": True,
+            "file_write_flush_readback_sha256": bool(file_io["readback_verified"]),
+            **raw_gpt["checks"],
+        }
+        if not all(report["checks"].values()):
+            raise WindowsVHDXTestError("one or more VHDX integration checks failed")
+        report["result"] = "PASS"
+    except Exception as exc:
+        primary_error = f"{type(exc).__name__}: {exc}"
+        report["error"] = primary_error
+    finally:
+        try:
+            if image_path.exists():
+                _detach_vhdx(image_path)
+                attached = False
+                report["cleanup"]["detached"] = True
+        except Exception as exc:
+            report["cleanup"]["detach_error"] = f"{type(exc).__name__}: {exc}"
+        if not attached and not report["cleanup"].get("detach_error"):
+            try:
+                image_path.unlink(missing_ok=True)
+                script_path.unlink(missing_ok=True)
+                workspace.rmdir()
+                report["cleanup"]["image_deleted"] = not image_path.exists()
+            except OSError as exc:
+                report["cleanup"]["delete_error"] = str(exc)
+
+    if not report["cleanup"]["detached"]:
+        report["result"] = "BLOCKED"
+        report["physical_disk_write_attempted"] = False
+        report.setdefault(
+            "error",
+            primary_error or "VHDX cleanup could not confirm that the image was detached",
+        )
+    elif not report["cleanup"]["image_deleted"]:
+        report["result"] = "BLOCKED"
+        report.setdefault(
+            "error",
+            "VHDX was detached but its temporary file could not be deleted; inspect the reported path",
+        )
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Create and test a disposable Windows VHDX; no physical-disk target is accepted."
+    )
+    parser.add_argument(
+        "--confirm-vhdx-only",
+        action="store_true",
+        help="Explicitly authorize creation/formatting of a new disposable VHDX only.",
+    )
+    parser.add_argument(
+        "--size-mib",
+        type=int,
+        default=DEFAULT_SIZE_MIB,
+        help=f"VHDX size in MiB ({MIN_SIZE_MIB}-{MAX_SIZE_MIB}; default {DEFAULT_SIZE_MIB}).",
+    )
+    args = parser.parse_args(argv)
+    try:
+        report = run_windows_vhdx_integration_test(
+            confirmed_vhdx_only=args.confirm_vhdx_only,
+            size_mib=args.size_mib,
+        )
+    except (WindowsVHDXTestError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        report = {
+            "result": "BLOCKED",
+            "test_mode": "DISPOSABLE_VHDX_INTEGRATION",
+            "physical_disk_write_attempted": False,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if report.get("result") == "PASS" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
