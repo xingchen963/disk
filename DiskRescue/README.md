@@ -172,13 +172,18 @@ power-loss durability across all Windows filesystems and storage hardware.
 Run this opt-in test from an elevated PowerShell window:
 
 ```powershell
-.\.venv\Scripts\python.exe -m diskrescue.partition.windows_vhdx_test --confirm-vhdx-only
+.\.venv\Scripts\python.exe -m diskrescue.partition.windows_vhdx_test --confirm-vhdx-only --confirm-gpt-transaction-vhdx-only
 ```
 
 The command creates a new 128 MiB expandable VHDX in a random temporary
 directory, verifies that Windows maps that exact image to a non-boot,
 non-system **File Backed Virtual** disk, initializes GPT, formats one NTFS
 partition, writes and SHA-256-verifies a temporary file, and parses the GPT.
+The two confirmation flags are intentionally separate: the second one
+explicitly authorizes GPT metadata transaction writes, fault injection and
+rollback/recovery testing on this disposable VHDX. The old stage 5.7 command
+with only `--confirm-vhdx-only` is no longer sufficient to start the test.
+
 It then runs the production GPT metadata transaction engine against that
 same disposable VHDX:
 
