@@ -48,7 +48,7 @@ The application now:
 - The packaged EXE requests Administrator permission because raw physical-sector metadata reads require elevation on many Windows systems. Without elevation, Windows-reported GPT/MBR layout and mounted-volume file-system information are still shown, but an unmounted hidden partition may only be identified by its partition-type GUID or MBR type.
 - A file-system signature match is identification only. It does not mean that DiskRescue can mount, browse, repair, or recover that file system.
 - Linux LVM, RAID members, LUKS, BitLocker, and swap areas are identified as container/partition types where possible; their contents are not mounted or decrypted.
-- Tiny partitions receive a 30-pixel minimum visual width in the disk map; those pixels are borrowed from larger partition segments. This is only a visual aid: exact capacities are shown in the partition table.
+- EFI/MSR structural partitions receive a dedicated minimum visual width in the disk map so their type labels remain readable. This is display-only: true byte offsets, capacities, LBA boundaries and hit-testing identities remain unchanged.
 - Windows Storage natively reports GPT, MBR, or RAW. APM is parsed and structurally verified from raw sectors when its DDM and complete partition map pass validation. Standalone and MBR-nested BSD Disklabels are parsed when supported layouts and checksums pass validation; FreeBSD slice-relative addressing is handled separately from OpenBSD/NetBSD absolute addressing. Standalone Solaris VTOC8/VTOC16 labels and VTOC labels embedded in supported MBR Solaris x86 slices are parsed read-only. MBR type 0x82 is shared with Linux swap, so a Solaris label is only accepted when its VTOC signature and structure checks match. Embedded VTOC is currently limited to MBR Solaris slices; GPT Solaris containers and deeper recursive partition tables are not expanded. APM/BSD/Solaris parsing has automated memory-image coverage but has not yet been validated against physical APM/BSD/Solaris disks.
 - Unknown or damaged partition metadata is reported as unknown; the program must not guess a partition type or file system.
 
@@ -89,7 +89,7 @@ This is a source-code prototype, not a tested production recovery tool. Hardware
 - GPT create-plan preview requires a verified layout and explicitly selects one continuous unallocated extent. The dialog shows the extent's start/end LBA and capacity; the requested partition size is bounded by that selected extent.
 - Unallocated space is not an unknown filesystem partition and is not an existing partition. The gray disk-map area represents space not currently assigned to a partition.
 - In the disk map, left-click selects the corresponding partition or verified unallocated extent and synchronizes the partition table/property panel. Right-click a verified free extent to open a create-plan preview pinned to that exact extent.
-- Unverified gaps and reserved metadata ranges are not treated as selectable unallocated space. Tiny alignment gaps remain visible in the table but cannot open a create plan.
+- Unverified gaps and reserved metadata ranges are not treated as selectable unallocated space. Alignment gaps smaller than about 1 MiB are hidden from the visible partition list; their exact extents remain in the geometry model and are never reclassified as allocatable space.
 - The detection-workbench map and the dedicated Partition Manager map share the same hit-testing and selection behavior; creating a plan only adds it to the review queue and never writes to disk.
 - Adding a plan to the queue does not change the partition table or write to the disk. GPT serialization and safe write transactions are not implemented.
 
@@ -97,6 +97,11 @@ This is a source-code prototype, not a tested production recovery tool. Hardware
 
 The independent `diskrescue.partition` package establishes the platform-neutral foundation for partition administration: normalized disk/partition/table models, byte-accurate free-space calculation, layout validation, and side-effect-free preview plans for create, delete, adjacent merge, copy, and grow operations. It does **not** write to physical disks yet. See [Partition Manager architecture and roadmap](docs/PARTITION_MANAGER.md).
 
+
+## Partition transaction safety foundation
+- Transaction preflight rechecks the freshly read disk identity, serial, partition-table geometry, layout fingerprint and planned source/target ranges.
+- Parser-identified partition-table metadata can be captured through a read-only reader and serialized with per-range and manifest SHA-256 verification. The backup contains table metadata only, not user files.
+- A passing preflight is not write authorization. Device locking, backup-file export/restore and all physical partition-table writes remain disabled.
 
 ## Filesystem identification and capability limits
 - File-system probes report the detected name, source, confidence, validation scope, evidence, warnings, and current application capabilities separately.
