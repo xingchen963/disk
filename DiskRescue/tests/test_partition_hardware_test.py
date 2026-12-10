@@ -209,7 +209,10 @@ class HardwareLayoutAdapterTests(unittest.TestCase):
         self.assertEqual(layout.max_partition_entries, 128)
         self.assertEqual([part.role.value for part in layout.partitions],
                          ["efi_system", "microsoft_reserved", "data", "data"])
-        self.assertEqual(layout.partitions[2].mount_points, ("F:\\",))
+        self.assertEqual(
+            layout.partitions[2].mount_points,
+            ("F:\\", "\\\\?\\Volume{7f664c6c-4b02-4a61-9804-fe297d881700}\\"),
+        )
         self.assertEqual(layout.partitions[3].mount_points, ("G:\\",))
         self.assertEqual(layout.validate(), [])
 
