@@ -184,10 +184,15 @@ def _host_volume_for_path(path: Path) -> dict[str, Any]:
     return record
 
 
-def _diskpart_create_attach(image_path: Path, script_path: Path) -> str:
+def _diskpart_create_attach(
+    image_path: Path,
+    script_path: Path,
+    *,
+    size_mib: int,
+) -> str:
     escaped = str(image_path).replace('"', '""')
     commands = (
-        f'create vdisk file="{escaped}" maximum={DEFAULT_SIZE_MIB} type=expandable\r\n'
+        f'create vdisk file="{escaped}" maximum={int(size_mib)} type=expandable\r\n'
         f'select vdisk file="{escaped}"\r\n'
         "attach vdisk\r\n"
         "exit\r\n"
@@ -225,12 +230,24 @@ def _get_attached_vhd_record(image_path: Path) -> dict[str, Any]:
     return record
 
 
-def _initialize_and_format_vhd(record: dict[str, Any]) -> dict[str, Any]:
+def _initialize_and_format_vhd(
+    record: dict[str, Any],
+    image_path: Path,
+) -> dict[str, Any]:
     number = int(record["number"])
+    image = _ps_quote(str(image_path))
+    expected_unique_id = _ps_quote(str(record.get("unique_id") or ""))
     command = (
-        f"$disk = Get-Disk -Number {number} -ErrorAction Stop; "
+        f"$image = Get-DiskImage -ImagePath {image} -ErrorAction Stop; "
+        "if (-not $image.Attached) { throw 'temporary VHDX is no longer attached' }; "
+        "$disks = @($image | Get-Disk -ErrorAction Stop); "
+        "if ($disks.Count -ne 1) { throw 'VHDX disk association is no longer unique' }; "
+        "$disk = $disks[0]; "
+        f"if ([int]$disk.Number -ne {number}) {{ throw 'VHDX disk number changed before initialization' }}; "
         "if ($disk.IsBoot -or $disk.IsSystem) { throw 'refusing to initialize a boot/system disk' }; "
         "if ([string]$disk.BusType -ne 'File Backed Virtual') { throw 'disk bus changed before initialization' }; "
+        f"if ({expected_unique_id} -ne '' -and [string]$disk.UniqueId -ne {expected_unique_id}) "
+        "{{ throw 'VHDX unique ID changed before initialization' }}; "
         "if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false -ErrorAction Stop }; "
         "if ($disk.IsReadOnly) { Set-Disk -Number $disk.Number -IsReadOnly $false -ErrorAction Stop }; "
         f"Initialize-Disk -Number {number} -PartitionStyle GPT -ErrorAction Stop | Out-Null; "
@@ -392,7 +409,7 @@ def run_windows_vhdx_integration_test(
     attached = False
     primary_error = ""
     try:
-        _diskpart_create_attach(image_path, script_path)
+        _diskpart_create_attach(image_path, script_path, size_mib=size)
         attached = True
         record = _get_attached_vhd_record(image_path)
         expected_size = size * 1024 * 1024
@@ -407,11 +424,17 @@ def run_windows_vhdx_integration_test(
                 "physical_sector_size", "unique_id",
             )
         }
-        formatted = _initialize_and_format_vhd(record)
+        formatted = _initialize_and_format_vhd(record, image_path)
         report["formatted_volume"] = formatted
         file_io = _exercise_volume_file_io(formatted["drive_letter"])
         report["file_io"] = file_io
-        raw_gpt = _verify_raw_gpt(record)
+        post_format_record = _get_attached_vhd_record(image_path)
+        _validate_attached_vhd_record(
+            post_format_record,
+            expected_path=str(image_path),
+            expected_size_bytes=expected_size,
+        )
+        raw_gpt = _verify_raw_gpt(post_format_record)
         report["raw_gpt"] = raw_gpt
         report["checks"] = {
             "new_vhdx_created_and_attached": True,
@@ -437,6 +460,8 @@ def run_windows_vhdx_integration_test(
                 report["cleanup"]["detached"] = True
         except Exception as exc:
             report["cleanup"]["detach_error"] = f"{type(exc).__name__}: {exc}"
+        if not image_path.exists():
+            report["cleanup"]["detached"] = True
         if not attached and not report["cleanup"].get("detach_error"):
             try:
                 image_path.unlink(missing_ok=True)
