@@ -187,6 +187,7 @@ class WindowsVHDXBackendSafetyTests(unittest.TestCase):
         command = powershell.call_args.args[0]
         self.assertIn("Get-Volume -Partition $partition", command)
         self.assertIn("$volumes[0].Path", command)
+        self.assertIn(".TrimEnd([char]92) -ne $volumePath", command)
 
     def test_volume_guid_path_mapping_rejects_another_disk_and_invalid_path(self):
         guid = r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}"
