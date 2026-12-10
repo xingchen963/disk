@@ -150,3 +150,16 @@ DiskRescue can reconstruct a GPT metadata backup onto a sparse in-memory virtual
 
 
 - The hardware-validation module supports --simulate-backup with a saved backup path. It rechecks the current Disk 2 identity and GPT layout read-only, then runs the saved backup through the sparse in-memory GPT restore simulator. Use a newly generated backup created by the current code so the strict layout fingerprint matches the normalized mount-path model.
+
+
+## GPT transaction journal test
+
+The virtual GPT restore transaction can use `FileGPTJournalStore` to persist its
+pre-transaction metadata image and journal state to a local file. The store
+writes a same-directory temporary file, flushes it, and atomically replaces
+the prior journal. A new store instance can reload an interrupted transaction
+and restore the virtual disk's pre-transaction metadata.
+
+This implementation is restricted to `SparseMemoryVirtualDisk`. It is a
+restart-recovery test facility, not a physical disk writer or a guarantee of
+power-loss durability across all Windows filesystems and storage hardware.
