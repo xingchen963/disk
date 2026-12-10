@@ -461,14 +461,14 @@ def run_windows_vhdx_integration_test(
         report["error"] = primary_error
     finally:
         try:
-            if image_path.exists():
+            if attached or image_path.exists():
                 _detach_vhdx(image_path)
                 attached = False
                 report["cleanup"]["detached"] = True
+            else:
+                report["cleanup"]["detached"] = True
         except Exception as exc:
             report["cleanup"]["detach_error"] = f"{type(exc).__name__}: {exc}"
-        if not image_path.exists():
-            report["cleanup"]["detached"] = True
         if not attached and not report["cleanup"].get("detach_error"):
             try:
                 image_path.unlink(missing_ok=True)
