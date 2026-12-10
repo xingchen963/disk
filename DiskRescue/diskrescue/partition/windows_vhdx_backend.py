@@ -204,7 +204,7 @@ def _query_vhdx_volume_paths(
         "  foreach ($path in $access) { $volumePaths += [string]$path }; "
         "}; "
         "if ($volumePaths.Count -eq 0) { throw 'VHDX has no discoverable volume GUID path to lock' }; "
-        "$volumePaths = @($volumePaths | ForEach-Object { ([string]$_).TrimEnd('\\') } | Sort-Object -Unique); "
+        "$volumePaths = @($volumePaths | ForEach-Object { ([string]$_).TrimEnd([char]92) } | Sort-Object -Unique); "
         "[pscustomobject]@{ disk_number=[int]$disk.Number; partition_count=[int]$parts.Count; "
         "volume_paths=@($volumePaths) } | ConvertTo-Json -Compress"
     )
