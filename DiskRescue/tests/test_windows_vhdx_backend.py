@@ -312,6 +312,119 @@ class WindowsVHDXBackendSafetyTests(unittest.TestCase):
         self.assertFalse(backend.disk_handle_exclusive)
         self.assertEqual(backend._volume_lock_handles, [])
 
+    def _locked_backend_with_extents(self):
+        backend = self._backend_shell()
+        backend.size_bytes = 128 * 1024 * 1024
+        backend.logical_sector_size = 512
+        backend.volume_lock_acquired = True
+        backend._volume_lock_handles = [("volume", 123)]
+        backend.disk_handle_exclusive = True
+        backend.allowed_write_extents = (
+            (0, 512),
+            (512, 512),
+            (1024, 16384),
+            (128 * 1024 * 1024 - 16896, 16384),
+            (128 * 1024 * 1024 - 512, 512),
+        )
+        return backend
+
+    def _valid_locked_gpt_metadata(self):
+        backend = self._locked_backend_with_extents()
+        return backend, {
+            "primary_header_crc_valid": True,
+            "primary_entries_crc_valid": True,
+            "backup_header_crc_valid": True,
+            "backup_entries_crc_valid": True,
+            "protective_mbr_valid": True,
+            "copies_consistent": True,
+            "geometry_verified": True,
+            "metadata_extents": [
+                {"start_bytes": start, "size_bytes": size}
+                for start, size in backend.allowed_write_extents
+            ],
+        }
+
+    def test_locked_gpt_snapshot_is_reparsed_after_exclusive_locks(self):
+        backend, metadata = self._valid_locked_gpt_metadata()
+        with patch(
+            "diskrescue.partition.windows_vhdx_backend.parse_gpt",
+            return_value={"metadata": metadata, "partitions": []},
+        ) as parser:
+            backend._validate_locked_gpt_snapshot()
+        parser.assert_called_once_with(
+            backend, backend.logical_sector_size, backend.size_bytes
+        )
+
+    def test_locked_gpt_snapshot_rejects_invalid_crc_or_consistency(self):
+        for key in (
+            "primary_header_crc_valid",
+            "primary_entries_crc_valid",
+            "backup_header_crc_valid",
+            "backup_entries_crc_valid",
+            "protective_mbr_valid",
+            "copies_consistent",
+            "geometry_verified",
+        ):
+            with self.subTest(key=key):
+                backend, metadata = self._valid_locked_gpt_metadata()
+                metadata[key] = False
+                with patch(
+                    "diskrescue.partition.windows_vhdx_backend.parse_gpt",
+                    return_value={"metadata": metadata, "partitions": []},
+                ):
+                    with self.assertRaisesRegex(
+                        WindowsVHDXBackendError, "post-lock verification"
+                    ):
+                        backend._validate_locked_gpt_snapshot()
+
+    def test_locked_gpt_snapshot_rejects_changed_metadata_ranges(self):
+        backend, metadata = self._valid_locked_gpt_metadata()
+        metadata["metadata_extents"][2]["start_bytes"] += 512
+        with patch(
+            "diskrescue.partition.windows_vhdx_backend.parse_gpt",
+            return_value={"metadata": metadata, "partitions": []},
+        ):
+            with self.assertRaisesRegex(
+                WindowsVHDXBackendError, "ranges changed"
+            ):
+                backend._validate_locked_gpt_snapshot()
+
+    def test_locked_gpt_snapshot_requires_exclusive_locks(self):
+        backend, metadata = self._valid_locked_gpt_metadata()
+        backend.volume_lock_acquired = False
+        with patch(
+            "diskrescue.partition.windows_vhdx_backend.parse_gpt",
+            return_value={"metadata": metadata, "partitions": []},
+        ) as parser:
+            with self.assertRaisesRegex(
+                WindowsVHDXBackendError, "without exclusive volume and disk locks"
+            ):
+                backend._validate_locked_gpt_snapshot()
+        parser.assert_not_called()
+
+    def test_exclusive_raw_device_open_failure_has_no_shared_fallback(self):
+        backend = self._backend_shell()
+        backend.device_path = r"\\.\PhysicalDrive7"
+
+        class FakeKernel32:
+            def __init__(self):
+                self.calls = []
+
+            def CreateFileW(self, *args):
+                self.calls.append(args)
+                return ctypes.c_void_p(-1).value
+
+        fake = FakeKernel32()
+        backend._kernel32 = fake
+        with patch("ctypes.get_last_error", return_value=5, create=True):
+            with self.assertRaisesRegex(
+                WindowsVHDXBackendError, "refusing shared-write fallback"
+            ):
+                backend._open(writable=True)
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(fake.calls[0][2], 0)
+        self.assertIsNone(backend._handle)
+
     def test_transaction_engine_accepts_only_exact_virtual_backend_types(self):
         memory = SparseMemoryVirtualDisk(
             size_bytes=1024 * 1024,
