@@ -457,6 +457,7 @@ def run_windows_vhdx_integration_test(
         # access path before opening the strictly allowlisted raw VHDX backend.
         from .windows_vhdx_transactions import run_vhdx_gpt_transaction_integration
 
+        report["gpt_transactions_started"] = True
         transactions = run_vhdx_gpt_transaction_integration(
             image_path,
             expected_size_bytes=expected_size,
@@ -497,20 +498,28 @@ def run_windows_vhdx_integration_test(
             report["cleanup"]["detach_error"] = f"{type(exc).__name__}: {exc}"
         if not attached and not report["cleanup"].get("detach_error"):
             try:
-                image_path.unlink(missing_ok=True)
-                script_path.unlink(missing_ok=True)
-                if (report.get("gpt_transactions") or {}).get("result") == "PASS":
-                    # Transaction journals are retained on any failed or
-                    # recovery-required run for manual inspection.
-                    for journal_name in (
-                        "commit-journal.json",
-                        "rollback-journal.json",
-                        "interrupted-journal.json",
-                        "final-restore-journal.json",
-                    ):
-                        (workspace / journal_name).unlink(missing_ok=True)
-                workspace.rmdir()
-                report["cleanup"]["image_deleted"] = not image_path.exists()
+                transaction_started = bool(report.get("gpt_transactions_started"))
+                transaction_passed = (
+                    (report.get("gpt_transactions") or {}).get("result") == "PASS"
+                )
+                if transaction_started and not transaction_passed:
+                    # Preserve the VHDX together with any unresolved WAL.
+                    # Deleting the image would make recovery impossible.
+                    report["cleanup"]["retained_for_recovery"] = True
+                    report["cleanup"]["retained_path"] = str(workspace)
+                else:
+                    if transaction_passed:
+                        for journal_name in (
+                            "commit-journal.json",
+                            "rollback-journal.json",
+                            "interrupted-journal.json",
+                            "final-restore-journal.json",
+                        ):
+                            (workspace / journal_name).unlink(missing_ok=True)
+                    image_path.unlink(missing_ok=True)
+                    script_path.unlink(missing_ok=True)
+                    workspace.rmdir()
+                    report["cleanup"]["image_deleted"] = not image_path.exists()
             except OSError as exc:
                 report["cleanup"]["delete_error"] = str(exc)
 
@@ -526,6 +535,12 @@ def run_windows_vhdx_integration_test(
         report.setdefault(
             "error",
             primary_error or "VHDX cleanup could not confirm that the image was detached",
+        )
+    elif report["cleanup"].get("retained_for_recovery"):
+        report["result"] = "BLOCKED"
+        report.setdefault(
+            "error",
+            "VHDX and transaction journals were retained because Stage 5.8 did not complete; inspect the reported workspace before any manual cleanup",
         )
     elif not report["cleanup"]["image_deleted"]:
         report["result"] = "BLOCKED"
