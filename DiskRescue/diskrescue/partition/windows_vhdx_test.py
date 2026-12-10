@@ -409,7 +409,8 @@ def run_windows_vhdx_integration_test(
         "requested_size_bytes": size * 1024 * 1024,
         "host_volume": host_record,
         "physical_test_disk_serial_excluded": PROTECTED_TEST_DISK_SERIAL,
-        "physical_disk_write_attempted": False,
+        "raw_physical_disk_write_attempted": False,
+        "host_vhdx_file_writes_expected": True,
         "checks": {},
         "cleanup": {"detached": False, "image_deleted": False},
     }
@@ -478,9 +479,14 @@ def run_windows_vhdx_integration_test(
             except OSError as exc:
                 report["cleanup"]["delete_error"] = str(exc)
 
+    report["notes"] = [
+        "The host volume receives ordinary file-system writes for the new VHDX container.",
+        "GPT initialization, NTFS formatting, and test-file I/O target only the newly created File Backed Virtual disk.",
+        "No raw PhysicalDrive write handle is opened; the protected 3 TB USB disk is excluded by serial and USB-bus checks.",
+    ]
     if not report["cleanup"]["detached"]:
         report["result"] = "BLOCKED"
-        report["physical_disk_write_attempted"] = False
+        report["raw_physical_disk_write_attempted"] = False
         report.setdefault(
             "error",
             primary_error or "VHDX cleanup could not confirm that the image was detached",
@@ -519,7 +525,8 @@ def main(argv: list[str] | None = None) -> int:
         report = {
             "result": "BLOCKED",
             "test_mode": "DISPOSABLE_VHDX_INTEGRATION",
-            "physical_disk_write_attempted": False,
+            "raw_physical_disk_write_attempted": False,
+            "host_vhdx_file_writes_expected": False,
             "error": f"{type(exc).__name__}: {exc}",
         }
     print(json.dumps(report, ensure_ascii=False, indent=2))
