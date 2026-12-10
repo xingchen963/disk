@@ -13,7 +13,6 @@ import ctypes
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import uuid
@@ -474,7 +473,7 @@ def run_windows_vhdx_integration_test(
             try:
                 image_path.unlink(missing_ok=True)
                 script_path.unlink(missing_ok=True)
-                shutil.rmtree(workspace)
+                workspace.rmdir()
                 report["cleanup"]["image_deleted"] = not image_path.exists()
             except OSError as exc:
                 report["cleanup"]["delete_error"] = str(exc)
