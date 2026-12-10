@@ -134,3 +134,8 @@ partition-table writing has been tested.
 
 - After creating a partition-table metadata backup, DiskRescue reopens the exact destination file, deserializes it, rechecks every SHA-256 and manifest digest, and matches its device identity, layout fingerprint, and metadata extents against the freshly parsed disk. A failed read-back removes the incomplete file and reports a blocked test.
 - Drive letters and volume access paths are normalized and de-duplicated before they are exposed in the partition model or read-only hardware-validation report.
+
+
+## GPT metadata restore simulation
+
+DiskRescue can reconstruct a GPT metadata backup onto a sparse in-memory virtual disk and run the production GPT parser over the reconstructed metadata. It verifies all four independent GPT CRC32 values, the protective MBR, primary/backup consistency, metadata extent locations, and recovered partition geometry/identifiers. A multi-terabyte virtual disk does not allocate its full capacity. The simulation does not open a physical disk or write to a physical device. It currently supports GPT only.

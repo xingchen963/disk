@@ -423,10 +423,12 @@ def parse_gpt(
         "usable_end_bytes": (selected["last_usable_lba"] + 1) * sector_size,
         "entry_count": selected["entry_count"],
         "entry_size": selected["entry_size"],
-        "primary_header_crc_valid": bool(primary_valid),
-        "primary_entries_crc_valid": bool(primary_valid),
-        "backup_header_crc_valid": bool(backup_valid),
-        "backup_entries_crc_valid": bool(backup_valid),
+        # Keep the independent CRC results separate from overall copy/layout
+        # validity. A valid header CRC does not imply a valid entry-array CRC.
+        "primary_header_crc_valid": bool(primary.get("header_crc_valid")),
+        "primary_entries_crc_valid": bool(primary.get("entries_crc_valid")),
+        "backup_header_crc_valid": bool(backup and backup.get("header_crc_valid")),
+        "backup_entries_crc_valid": bool(backup and backup.get("entries_crc_valid")),
         "copies_consistent": copies_consistent,
         "protective_mbr_valid": protective_mbr_valid,
         "protective_mbr_size_matches_disk": protective_mbr_size_matches_disk,

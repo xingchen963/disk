@@ -138,7 +138,9 @@ class GPTParserTests(unittest.TestCase):
         disk.data[self.PRIMARY_ENTRIES_LBA * self.SECTOR + 200] ^= 1
         parsed = parse_gpt(disk, self.SECTOR, len(disk.data), _guid_name)
         self.assertEqual(parsed["metadata"]["source_copy"], "backup")
+        self.assertTrue(parsed["metadata"]["primary_header_crc_valid"])
         self.assertFalse(parsed["metadata"]["primary_entries_crc_valid"])
+        self.assertTrue(parsed["metadata"]["backup_header_crc_valid"])
         self.assertTrue(parsed["metadata"]["backup_entries_crc_valid"])
         self.assertFalse(parsed["metadata"]["geometry_verified"])
         self.assertEqual(len(parsed["partitions"]), 1)
@@ -173,6 +175,10 @@ class GPTParserTests(unittest.TestCase):
 
         parsed = parse_gpt(disk, self.SECTOR, len(disk.data), _guid_name)
         self.assertFalse(parsed["metadata"]["geometry_verified"])
+        self.assertTrue(parsed["metadata"]["primary_header_crc_valid"])
+        self.assertTrue(parsed["metadata"]["primary_entries_crc_valid"])
+        self.assertTrue(parsed["metadata"]["backup_header_crc_valid"])
+        self.assertTrue(parsed["metadata"]["backup_entries_crc_valid"])
         self.assertEqual(parsed["partitions"], [])
         self.assertTrue(any("usable-LBA" in item for item in parsed["metadata"]["warnings"]))
 
