@@ -62,11 +62,14 @@ def _validate_host_volume(record: dict[str, Any]) -> None:
     if filesystem not in {"ntfs", "refs"}:
         raise WindowsVHDXTestError("temporary VHDX workspace requires NTFS or ReFS")
     serial = str(record.get("serial_number") or "").strip()
+    bus_type = str(record.get("bus_type") or "").strip()
+    if not bus_type:
+        raise WindowsVHDXTestError("cannot verify the physical bus type of the VHDX workspace volume")
     if serial and serial.casefold() == PROTECTED_TEST_DISK_SERIAL.casefold():
         raise WindowsVHDXTestError(
             "temporary VHDX workspace is on the protected 3 TB USB test disk"
         )
-    if str(record.get("bus_type") or "").strip().casefold() == "usb":
+    if bus_type.casefold() == "usb":
         raise WindowsVHDXTestError("temporary VHDX workspace cannot be hosted on a USB disk")
 
 
