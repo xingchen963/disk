@@ -236,7 +236,7 @@
 
 ## 阶段 5.7：一次性 Windows VHDX 集成测试入口
 
-- 新增显式 opt-in 命令：`python -m diskrescue.partition.windows_vhdx_test --confirm-vhdx-only`。需要管理员 PowerShell；测试容量默认为 128 MiB，可限制在 64–512 MiB。
+- 显式 opt-in 命令为 `python -m diskrescue.partition.windows_vhdx_test --confirm-vhdx-only --confirm-gpt-transaction-vhdx-only`。需要管理员 PowerShell；测试容量默认为 128 MiB，可限制在 64–512 MiB。第二个参数单独授权阶段 5.8 的 GPT 元数据事务写入、故障注入和回滚/恢复测试。
 - 入口不接受磁盘编号、PhysicalDrive 路径或用户指定的现有镜像文件；每次都在系统临时目录中新建随机子目录和全新 VHDX，避免覆盖已有镜像。
 - 创建前核验临时目录所在卷是本地固定 NTFS/ReFS 卷，要求 Windows 返回明确总线类型，排除 USB 总线和序列号为 BB3931010220 的指定 3 TB 实机测试盘。
 - 通过 DiskPart 创建并挂载 VHDX，再由 `Get-DiskImage -ImagePath` 与 `Get-Disk` 的关联确认镜像路径、唯一磁盘映射、File Backed Virtual 总线、容量和非启动/系统盘身份。任何条件不符都在初始化前阻断。
@@ -249,6 +249,7 @@
 
 ## 阶段 5.8：一次性 VHDX 上的 GPT 事务提交、回滚与恢复
 
+- GPT 事务写入必须同时提供 `--confirm-vhdx-only` 与 `--confirm-gpt-transaction-vhdx-only`；只提供旧阶段 5.7 参数不会启动新事务写入。
 - 新增内部 `WindowsVHDXDiskBackend`，仅接受程序在 `%SystemRoot%\\Temp\\DiskRescue-VHDX-Test-<随机 ID>\\DiskRescue-Disposable.vhdx` 创建的镜像；不提供磁盘编号或现有镜像路径参数。
 - 写入后端要求管理员权限，复验宿主卷为本地固定 NTFS/ReFS 且不是 USB 或指定 3 TB 测试盘；通过 `Get-DiskImage -ImagePath` 精确关联唯一 Windows 磁盘，并校验 File Backed Virtual 总线、容量、扇区几何、UniqueId、非启动/系统盘标志。
 - 打开 Windows 磁盘设备句柄后，使用 `IOCTL_STORAGE_GET_DEVICE_NUMBER` 再次确认该句柄的设备编号与路径映射所得编号相同；每次写入前重新查询镜像路径/设备身份，并再次核对句柄设备编号。
