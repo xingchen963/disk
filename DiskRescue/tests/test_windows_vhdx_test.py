@@ -12,6 +12,7 @@ from diskrescue.partition.windows_vhdx_test import (
     _diskpart_create_attach,
     _ps_quote,
     _run_hidden,
+    _run_powershell_json as _run_vhdx_test_powershell_json,
     _validate_attached_vhd_record,
     _validate_host_volume,
     _validate_size_mib,
@@ -138,6 +139,45 @@ class WindowsVHDXTestSafetyTests(unittest.TestCase):
                 confirmed_temporary_automount_toggle=False,
             )
 
+    def test_powershell_json_helper_returns_one_explicit_object(self):
+        completed = subprocess.CompletedProcess(
+            args=["powershell.exe"], returncode=0,
+            stdout='{"volume_path":"\\\\?\\\\Volume{12345678-1234-1234-1234-1234567890ab}","filesystem":"NTFS"}',
+            stderr="",
+        )
+        with patch(
+            "diskrescue.partition.windows_vhdx_test._run_hidden",
+            return_value=completed,
+        ):
+            result = _run_vhdx_test_powershell_json("[Console]::Out.WriteLine(\'{}\')")
+        self.assertIsInstance(result, dict)
+        self.assertEqual(result["filesystem"], "NTFS")
+
+    def test_powershell_json_helper_rejects_empty_output_with_diagnostics(self):
+        completed = subprocess.CompletedProcess(
+            args=["powershell.exe"], returncode=0, stdout="", stderr="no stdout"
+        )
+        with patch(
+            "diskrescue.partition.windows_vhdx_test._run_hidden",
+            return_value=completed,
+        ):
+            with self.assertRaisesRegex(
+                WindowsVHDXTestError, "empty JSON response.*no stdout"
+            ):
+                _run_vhdx_test_powershell_json("[Console]::Out.WriteLine(\'{}\')")
+
+    def test_powershell_json_helper_rejects_invalid_json_with_output_context(self):
+        completed = subprocess.CompletedProcess(
+            args=["powershell.exe"], returncode=0, stdout="not-json", stderr="warning text"
+        )
+        with patch(
+            "diskrescue.partition.windows_vhdx_test._run_hidden",
+            return_value=completed,
+        ):
+            with self.assertRaisesRegex(
+                WindowsVHDXTestError, "stdout=.*not-json.*stderr=.*warning text"
+            ):
+                _run_vhdx_test_powershell_json("[Console]::Out.WriteLine(\'{}\')")
     def test_powershell_literal_escaping(self):
         self.assertEqual(_ps_quote("O'Brien"), "'O''Brien'")
 
