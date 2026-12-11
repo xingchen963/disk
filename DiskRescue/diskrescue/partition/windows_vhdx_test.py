@@ -244,7 +244,14 @@ def _get_attached_vhd_record(image_path: Path) -> dict[str, Any]:
 def _initialize_and_format_vhd(
     record: dict[str, Any],
     image_path: Path,
+    *,
+    confirmed_temporary_automount_toggle: bool,
 ) -> dict[str, Any]:
+    if not confirmed_temporary_automount_toggle:
+        raise WindowsVHDXTestError(
+            "temporary system-wide Windows automount change requires explicit opt-in "
+            "(--confirm-temporary-system-automount-toggle)"
+        )
     number = int(record["number"])
     image = _ps_quote(str(image_path))
     expected_unique_id = _ps_quote(str(record.get("unique_id") or ""))
@@ -262,36 +269,56 @@ def _initialize_and_format_vhd(
         "if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false -ErrorAction Stop }; "
         "if ($disk.IsReadOnly) { Set-Disk -Number $disk.Number -IsReadOnly $false -ErrorAction Stop }; "
         f"Initialize-Disk -Number {number} -PartitionStyle GPT -ErrorAction Stop | Out-Null; "
+        "$automountKey = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\mountmgr'; "
+        "$automountValue = Get-ItemPropertyValue -Path $automountKey -Name NoAutoMount -ErrorAction SilentlyContinue; "
+        "$automountInitiallyEnabled = ($null -eq $automountValue -or [int]$automountValue -eq 0); "
+        "$automountDisabledByTest = $false; $automountRestored = -not $automountInitiallyEnabled; "
+        "try { "
+        "if ($automountInitiallyEnabled) { "
+        "& (Join-Path $env:SystemRoot 'System32\\mountvol.exe') /N | Out-Null; "
+        "if ($LASTEXITCODE -ne 0) { throw ('mountvol /N failed with exit code ' + $LASTEXITCODE) }; "
+        "$automountDisabledByTest = $true; "
+        "$disabledValue = Get-ItemPropertyValue -Path $automountKey -Name NoAutoMount -ErrorAction SilentlyContinue; "
+        "if ($null -eq $disabledValue -or [int]$disabledValue -eq 0) { throw 'Windows did not confirm that automount was disabled' }; "
+        "}; "
         f"$partition = New-Partition -DiskNumber {number} -UseMaximumSize -ErrorAction Stop; "
-        f"Set-Partition -DiskNumber {number} -PartitionNumber $partition.PartitionNumber "
-        "-NoDefaultDriveLetter $true -ErrorAction Stop | Out-Null; "
+        f"Set-Partition -DiskNumber {number} -PartitionNumber $partition.PartitionNumber -NoDefaultDriveLetter $true -ErrorAction Stop | Out-Null; "
         f"$partition = Get-Partition -DiskNumber {number} -PartitionNumber $partition.PartitionNumber -ErrorAction Stop; "
         "if (-not [bool]$partition.NoDefaultDriveLetter) { throw 'GPT no-default-drive-letter attribute was not set before formatting' }; "
-        "if (-not [string]::IsNullOrWhiteSpace([string]$partition.DriveLetter)) { throw 'VHDX received a drive letter before formatting' }; "
+        "if (-not [string]::IsNullOrWhiteSpace([string]$partition.DriveLetter)) { throw 'VHDX received a drive letter while automount was disabled' }; "
+        "if ($automountDisabledByTest) { "
+        "& (Join-Path $env:SystemRoot 'System32\\mountvol.exe') /E | Out-Null; "
+        "if ($LASTEXITCODE -ne 0) { throw ('mountvol /E failed while restoring the original setting (exit ' + $LASTEXITCODE + ')') }; "
+        "$restoredValue = Get-ItemPropertyValue -Path $automountKey -Name NoAutoMount -ErrorAction SilentlyContinue; "
+        "if ($null -ne $restoredValue -and [int]$restoredValue -ne 0) { throw 'Windows did not restore the original enabled automount state' }; "
+        "$automountDisabledByTest = $false; $automountRestored = $true; "
+        "}; "
         "$partition | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'DiskRescueVHDTest' "
         "-AllocationUnitSize 4096 -Confirm:$false -Force -ErrorAction Stop | Out-Null; "
         f"$partition = Get-Partition -DiskNumber {number} -PartitionNumber $partition.PartitionNumber -ErrorAction Stop; "
         "if (-not [bool]$partition.NoDefaultDriveLetter) { throw 'GPT no-default-drive-letter attribute was lost during formatting' }; "
-        f"$parts = @(Get-Partition -DiskNumber {number} -ErrorAction Stop); "
-        "if ($parts.Count -ne 1) { throw 'formatted VHDX does not have exactly one partition' }; "
-        "$partition = $parts[0]; "
-        "if (-not [string]::IsNullOrWhiteSpace([string]$partition.DriveLetter)) { "
-        "throw 'VHDX partition unexpectedly received a drive letter' }; "
+        "if (-not [string]::IsNullOrWhiteSpace([string]$partition.DriveLetter)) { throw 'VHDX received a drive letter after formatting' }; "
         "$volumes = @(Get-Volume -Partition $partition -ErrorAction Stop); "
         "if ($volumes.Count -ne 1) { throw 'formatted VHDX partition does not map to exactly one volume' }; "
-        "$volume = $volumes[0]; "
-        "$volumePath = ([string]$volume.Path).TrimEnd([char]92); "
-        "if ([string]::IsNullOrWhiteSpace($volumePath) -or -not $volumePath.StartsWith('\\\\?\\Volume{')) { "
-        "throw 'Windows did not return a valid volume GUID path for the VHDX partition' }; "
-        "$otherPaths = @($partition.AccessPaths | Where-Object { "
-        "-not [string]::IsNullOrWhiteSpace([string]$_) -and "
-        "([string]$_).TrimEnd([char]92) -ne $volumePath }); "
+        "$volume = $volumes[0]; $volumePath = ([string]$volume.Path).TrimEnd([char]92); "
+        "if ([string]::IsNullOrWhiteSpace($volumePath) -or -not $volumePath.StartsWith('\\\\?\\Volume{')) { throw 'Windows did not return a valid volume GUID path for the VHDX partition' }; "
+        "$otherPaths = @($partition.AccessPaths | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) -and ([string]$_).TrimEnd([char]92) -ne $volumePath }); "
         "if ($otherPaths.Count -ne 0) { throw 'VHDX partition has a drive-letter or directory mount point' }; "
-        "[pscustomobject]@{ volume_path = $volumePath; "
+        "[pscustomobject]@{ volume_path = $volumePath; no_default_drive_letter = [bool]$partition.NoDefaultDriveLetter; "
+        "automount_initially_enabled = [bool]$automountInitiallyEnabled; "
+        "automount_temporarily_disabled = [bool]($automountInitiallyEnabled); automount_restored = [bool]$automountRestored; "
         "partition_offset = [int64]$partition.Offset; partition_size = [int64]$partition.Size; "
-        "no_default_drive_letter = [bool]$partition.NoDefaultDriveLetter; "
-        "partition_style = [string](Get-Disk -Number " + str(number) + ").PartitionStyle } "
-        "| ConvertTo-Json -Compress"
+        "filesystem = [string]$volume.FileSystem; label = [string]$volume.FileSystemLabel; "
+        "partition_style = [string](Get-Disk -Number " + str(number) + ").PartitionStyle } | ConvertTo-Json -Compress; "
+        "} finally { "
+        "if ($automountDisabledByTest) { "
+        "& (Join-Path $env:SystemRoot 'System32\\mountvol.exe') /E | Out-Null; "
+        "if ($LASTEXITCODE -ne 0) { throw 'CRITICAL: automatic mounting was left disabled; run mountvol /E from an elevated terminal' }; "
+        "$restoreCheck = Get-ItemPropertyValue -Path $automountKey -Name NoAutoMount -ErrorAction SilentlyContinue; "
+        "if ($null -ne $restoreCheck -and [int]$restoreCheck -ne 0) { throw 'CRITICAL: automatic mounting restoration could not be verified; run mountvol /E from an elevated terminal' }; "
+        "$automountDisabledByTest = $false; "
+        "}; "
+        "}"
     )
     result = _run_powershell_json(command)
     if not isinstance(result, dict):
@@ -302,6 +329,8 @@ def _initialize_and_format_vhd(
         raise WindowsVHDXTestError("Windows did not report GPT on the VHDX test disk")
     if result.get("no_default_drive_letter") is not True:
         raise WindowsVHDXTestError("Windows did not retain GPT no-default-drive-letter attribute after formatting")
+    if result.get("automount_restored") is not True:
+        raise WindowsVHDXTestError("Windows automount state was not restored after partition creation")
     volume_path = str(result.get("volume_path") or "").strip().rstrip("\\")
     if not _VOLUME_GUID_PATH.fullmatch(volume_path):
         raise WindowsVHDXTestError("Windows did not return a valid unmounted VHDX volume GUID path")
@@ -406,6 +435,7 @@ def run_windows_vhdx_integration_test(
     *,
     confirmed_vhdx_only: bool,
     confirmed_gpt_transaction_vhdx_only: bool = False,
+    confirmed_temporary_automount_toggle: bool = False,
     size_mib: int = DEFAULT_SIZE_MIB,
 ) -> dict[str, Any]:
     """Create, transact on, and remove a newly-created disposable VHDX only."""
@@ -416,6 +446,11 @@ def run_windows_vhdx_integration_test(
     if not confirmed_gpt_transaction_vhdx_only:
         raise WindowsVHDXTestError(
             "explicit GPT transaction opt-in required: pass --confirm-gpt-transaction-vhdx-only"
+        )
+    if not confirmed_temporary_automount_toggle:
+        raise WindowsVHDXTestError(
+            "explicit system-wide automount-change opt-in required: pass "
+            "--confirm-temporary-system-automount-toggle"
         )
     if os.name != "nt":
         raise WindowsVHDXTestError("Windows VHDX integration test is Windows-only")
@@ -465,7 +500,11 @@ def run_windows_vhdx_integration_test(
                 "physical_sector_size", "unique_id",
             )
         }
-        formatted = _initialize_and_format_vhd(record, image_path)
+        formatted = _initialize_and_format_vhd(
+            record,
+            image_path,
+            confirmed_temporary_automount_toggle=confirmed_temporary_automount_toggle,
+        )
         report["formatted_volume"] = formatted
         file_io = _exercise_volume_file_io(formatted["volume_path"])
         report["file_io"] = file_io
@@ -565,6 +604,7 @@ def run_windows_vhdx_integration_test(
         "The writable VHDX raw-device handle is opened with zero share flags and held together with all volume locks through commit, rollback, and recovery; close releases locks and the integration test proves reopen.",
         "Writes remain restricted to the five GPT metadata extents verified by the production parser.",
         "The protected 3 TB USB disk is excluded by serial and USB-bus checks. No physical hardware disk is opened for writing.",
+        "The test temporarily disables system-wide automount only when it was initially enabled, sets and verifies GPT NoDefaultDriveLetter, and restores the original effective automount state before formatting; a separate explicit opt-in is required.",
     ]
     if not report["cleanup"]["detached"]:
         report["result"] = "BLOCKED"
@@ -606,6 +646,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Separately confirm GPT metadata transaction writes, injected failures, rollback and recovery on that disposable VHDX only.",
     )
     parser.add_argument(
+        "--confirm-temporary-system-automount-toggle",
+        action="store_true",
+        help="Separately authorize a brief system-wide Windows automount disable/restore while creating the disposable VHDX partition.",
+    )
+    parser.add_argument(
         "--size-mib",
         type=int,
         default=DEFAULT_SIZE_MIB,
@@ -616,6 +661,7 @@ def main(argv: list[str] | None = None) -> int:
         report = run_windows_vhdx_integration_test(
             confirmed_vhdx_only=args.confirm_vhdx_only,
             confirmed_gpt_transaction_vhdx_only=args.confirm_gpt_transaction_vhdx_only,
+            confirmed_temporary_automount_toggle=args.confirm_temporary_system_automount_toggle,
             size_mib=args.size_mib,
         )
     except (WindowsVHDXTestError, OSError, ValueError, subprocess.SubprocessError) as exc:
