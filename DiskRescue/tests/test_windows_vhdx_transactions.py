@@ -200,6 +200,7 @@ class WindowsVHDXDriveLetterAvoidanceTests(unittest.TestCase):
             "volume_path": volume_guid,
             "partition_offset": 65536,
             "partition_size": 134086656,
+            "no_default_drive_letter": True,
             "filesystem": "NTFS",
             "label": "DiskRescueVHDTest",
             "partition_style": "GPT",
@@ -223,6 +224,7 @@ class WindowsVHDXDriveLetterAvoidanceTests(unittest.TestCase):
         self.assertIn("$partition.NoDefaultDriveLetter", command)
         self.assertIn("before formatting", command)
         self.assertIn("lost during formatting", command)
+        self.assertIn("no_default_drive_letter = [bool]$partition.NoDefaultDriveLetter", command)
         self.assertNotIn("-AssignDriveLetter", command)
         self.assertNotIn("-DriveLetter", command)
         self.assertIn("Get-Volume -Partition $partition", command)
