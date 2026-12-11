@@ -13,7 +13,6 @@ import ctypes
 import hashlib
 import json
 import os
-import re
 import subprocess
 import tempfile
 import uuid
@@ -22,6 +21,7 @@ from typing import Any
 
 from ..disk_layout import _RawDisk
 from .tables.gpt import parse_gpt
+from .windows_vhdx_backend import _VOLUME_GUID_PATH
 
 DEFAULT_SIZE_MIB = 128
 MIN_SIZE_MIB = 64
@@ -262,7 +262,8 @@ def _initialize_and_format_vhd(
         "if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false -ErrorAction Stop }; "
         "if ($disk.IsReadOnly) { Set-Disk -Number $disk.Number -IsReadOnly $false -ErrorAction Stop }; "
         f"Initialize-Disk -Number {number} -PartitionStyle GPT -ErrorAction Stop | Out-Null; "
-        f"$partition = New-Partition -DiskNumber {number} -UseMaximumSize -NoDefaultDriveLetter -ErrorAction Stop; "
+        f"$partition = New-Partition -DiskNumber {number} -UseMaximumSize -ErrorAction Stop; "
+        "$partition | Set-Partition -NoDefaultDriveLetter $true -ErrorAction Stop | Out-Null; "
         "$partition | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'DiskRescueVHDTest' "
         "-AllocationUnitSize 4096 -Confirm:$false -Force -ErrorAction Stop | Out-Null; "
         f"$parts = @(Get-Partition -DiskNumber {number} -ErrorAction Stop); "
@@ -294,7 +295,7 @@ def _initialize_and_format_vhd(
     if str(result.get("partition_style") or "").casefold() != "gpt":
         raise WindowsVHDXTestError("Windows did not report GPT on the VHDX test disk")
     volume_path = str(result.get("volume_path") or "").strip().rstrip("\\")
-    if not re.fullmatch(r"\\\\\\?\\Volume\{[0-9a-fA-F-]{36}\}", volume_path):
+    if not _VOLUME_GUID_PATH.fullmatch(volume_path):
         raise WindowsVHDXTestError("Windows did not return a valid unmounted VHDX volume GUID path")
     result["volume_path"] = volume_path
     return result
@@ -353,7 +354,7 @@ def _verify_raw_gpt(record: dict[str, Any]) -> dict[str, Any]:
 
 def _exercise_volume_file_io(volume_path: str) -> dict[str, Any]:
     normalized = str(volume_path or "").strip().rstrip("\\")
-    if not re.fullmatch(r"\\\\\\?\\Volume\{[0-9a-fA-F-]{36}\}", normalized):
+    if not _VOLUME_GUID_PATH.fullmatch(normalized):
         raise WindowsVHDXTestError("invalid VHDX volume GUID path")
     root = Path(normalized + "\\")
     if not root.exists():
