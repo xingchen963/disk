@@ -289,7 +289,7 @@ def _initialize_and_format_vhd(
         "if ($otherPaths.Count -ne 0) { throw 'VHDX partition has a drive-letter or directory mount point' }; "
         "[pscustomobject]@{ volume_path = $volumePath; "
         "partition_offset = [int64]$partition.Offset; partition_size = [int64]$partition.Size; "
-        "filesystem = [string]$volume.FileSystem; label = [string]$volume.FileSystemLabel; "
+        "no_default_drive_letter = [bool]$partition.NoDefaultDriveLetter; "
         "partition_style = [string](Get-Disk -Number " + str(number) + ").PartitionStyle } "
         "| ConvertTo-Json -Compress"
     )
@@ -300,6 +300,8 @@ def _initialize_and_format_vhd(
         raise WindowsVHDXTestError("Windows did not report NTFS on the VHDX test volume")
     if str(result.get("partition_style") or "").casefold() != "gpt":
         raise WindowsVHDXTestError("Windows did not report GPT on the VHDX test disk")
+    if result.get("no_default_drive_letter") is not True:
+        raise WindowsVHDXTestError("Windows did not retain GPT no-default-drive-letter attribute after formatting")
     volume_path = str(result.get("volume_path") or "").strip().rstrip("\\")
     if not _VOLUME_GUID_PATH.fullmatch(volume_path):
         raise WindowsVHDXTestError("Windows did not return a valid unmounted VHDX volume GUID path")
