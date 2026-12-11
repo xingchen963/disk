@@ -5,9 +5,9 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPalette
-from PySide6.QtWidgets import QApplication, QTreeWidgetItem
+from PySide6.QtWidgets import QApplication, QLabel, QTreeWidgetItem
 
 from diskrescue.workbench import MainWindow, USER_ROLE
 from diskrescue.main_window import PartitionMap, partition_capacity_text
@@ -41,6 +41,76 @@ class MainWindowConstructionTests(unittest.TestCase):
         window.device_list.blockSignals(False)
         return window
 
+    def test_partition_toolbar_button_opens_dedicated_workspace(self):
+        window = MainWindow()
+        try:
+            action_labels = [action.text() for action in window.toolbar.actions()]
+            self.assertIn("扫描磁盘", action_labels)
+            self.assertIn("分区", action_labels)
+            self.assertFalse(hasattr(window, "banner"))
+            self.assertIs(window.workspace_stack.currentWidget(), window.workbench_page)
+
+            window.partition_action.trigger()
+            self.assertIs(
+                window.workspace_stack.currentWidget(),
+                window.partition_manager_page,
+            )
+            window.partition_manager_page.back_button.click()
+            self.assertIs(window.workspace_stack.currentWidget(), window.workbench_page)
+        finally:
+            window.close()
+
+    def test_partition_manager_lists_requested_operations_as_disabled_until_backends_exist(self):
+        window = MainWindow()
+        try:
+            page = window.partition_manager_page
+            buttons = page.operation_buttons
+            layout_expected = [
+                "保存分区", "快速分区", "建新分区", "删除分区",
+                "合并分区", "分拆分区", "扩容分区",
+            ]
+            self.assertEqual(
+                [label for label, _description in page.layout_operations],
+                layout_expected,
+            )
+            visible_expected = set(layout_expected) | {"格式化分区"}
+            self.assertEqual(set(buttons), visible_expected)
+            self.assertTrue(all(not button.isEnabled() for button in buttons.values()))
+            self.assertIn("原有文件数据将被破坏", buttons["格式化分区"].toolTip())
+            self.assertIn("格式化后端尚未接入", buttons["格式化分区"].toolTip())
+
+            visible_labels = [label.text() for label in page.findChildren(QLabel)]
+            self.assertNotIn("分区布局", visible_labels)
+            self.assertFalse(hasattr(page, "secondary_operations_button"))
+
+            other_expected = [
+                "格式化分区", "复制分区", "备份分区",
+                "隐藏/取消隐藏分区", "修改分区参数",
+                "修改卷标/卷序列号", "备份分区表", "修复分区表",
+            ]
+            menu_expected = layout_expected + other_expected
+            self.assertEqual(
+                [action.text() for action in window.partition_menu.actions()],
+                menu_expected,
+            )
+            self.assertEqual(window.partition_menu.title(), "分区(&P)")
+            self.assertEqual(set(window.partition_menu_actions), set(menu_expected))
+            self.assertTrue(
+                all(not action.isEnabled()
+                    for action in window.partition_menu_actions.values())
+            )
+            self.assertIn("格式化分区", window.partition_menu_actions)
+            self.assertFalse(window.partition_menu_actions["格式化分区"].isEnabled())
+            self.assertIn(
+                "不会修改物理硬盘或 USB 设备序列号",
+                window.partition_menu_actions["修改卷标/卷序列号"].toolTip(),
+            )
+            menu_titles = [action.text() for action in window.menuBar().actions()]
+            self.assertIn("分区(&P)", menu_titles)
+            self.assertLess(menu_titles.index("分区(&P)"), menu_titles.index("帮助(&H)"))
+        finally:
+            window.close()
+
     def test_partition_workbench_constructs(self):
         window = MainWindow()
         try:
@@ -54,6 +124,66 @@ class MainWindowConstructionTests(unittest.TestCase):
             self.assertEqual(window.device_list.columnCount(), 1)
             self.assertEqual(window.smart_attributes_table.columnCount(), 5)
             self.assertEqual(window.smart_detail_tabs.count(), 2)
+        finally:
+            window.close()
+
+    def test_health_workspace_displays_windows_and_smart_serials_separately(self):
+        window = MainWindow()
+        try:
+            device = SimpleNamespace(
+                model="ST3000DM 001-1ER166",
+                name=r"\\.\PhysicalDrive2",
+                serial="Z503RJ3B",
+                windows_serial="BB3931010220",
+                smart_serial="Z503RJ3B",
+                capacity_bytes=3_000_592_982_016,
+                windows_disk_number=2,
+                partition_style="GPT",
+                operational_status="Online",
+                protocol="ATA",
+                bus_type="USB",
+            )
+            payload = {
+                "model_name": "ST3000DM 001-1ER166",
+                "serial_number": "Z503RJ3B",
+                "firmware_version": "CC26",
+                "smart_status": {"passed": True},
+                "ata_smart_attributes": {"table": []},
+            }
+
+            window._populate_smart(payload, "", device)
+
+            self.assertEqual(
+                window.smart_windows_serial.text(),
+                "Windows 报告序列号：BB3931010220",
+            )
+            self.assertEqual(
+                window.smart_serial.text(),
+                "SMART 硬盘序列号：Z503RJ3B",
+            )
+
+            window._show_disk_properties(
+                device,
+                payload,
+                {"disk_number": 2, "disk_size": device.capacity_bytes,
+                 "logical_sector_size": 512, "physical_sector_size": 4096},
+            )
+            property_rows = {
+                window.details.item(row, 0).text(): window.details.item(row, 1).text()
+                for row in range(window.details.rowCount())
+            }
+            self.assertEqual(property_rows["Windows 报告序列号"], "BB3931010220")
+            self.assertEqual(property_rows["SMART 硬盘序列号"], "Z503RJ3B")
+
+            window._clear_workbench()
+            self.assertEqual(
+                window.smart_windows_serial.text(),
+                "Windows 报告序列号：设备未提供",
+            )
+            self.assertEqual(
+                window.smart_serial.text(),
+                "SMART 硬盘序列号：设备未提供",
+            )
         finally:
             window.close()
 
@@ -109,6 +239,125 @@ class MainWindowConstructionTests(unittest.TestCase):
         self.assertEqual(label_font.pointSize(), 12)
         self.assertTrue(label_font.bold())
 
+    def test_partition_map_reports_unallocated_segments_by_absolute_offsets(self):
+        self.assertEqual(
+            PartitionMap.unallocated_segments(
+                [
+                    {"Offset": 100, "Size": 200},
+                    {"Offset": 600, "Size": 200},
+                ],
+                1000,
+            ),
+            [(0, 100, 100), (300, 600, 300), (800, 1000, 200)],
+        )
+
+    def test_partition_map_unallocated_segments_merge_overlaps_safely(self):
+        self.assertEqual(
+            PartitionMap.unallocated_segments(
+                [
+                    {"Offset": 100, "Size": 400},
+                    {"Offset": 300, "Size": 400},
+                ],
+                1000,
+            ),
+            [(0, 100, 100), (700, 1000, 300)],
+        )
+
+
+    def test_partition_map_hit_testing_selects_partitions_and_verified_free_extents(self):
+        partition_map = PartitionMap()
+        try:
+            partition_map.resize(1000, 60)
+            partition_map.set_data(
+                [
+                    {"Offset": 100, "Size": 200},
+                    {"Offset": 600, "Size": 200},
+                ],
+                1000,
+                free_extents=[(300, 300, 300)],
+                geometry_verified=True,
+                partition_indices=[7, 8],
+            )
+
+            partition_target = partition_map._segment_at_position(QPoint(200, 30))
+            self.assertEqual(partition_target["kind"], "partition")
+            self.assertEqual(partition_target["index"], 7)
+
+            free_target = partition_map._segment_at_position(QPoint(500, 30))
+            self.assertEqual(free_target["kind"], "free_extent")
+            self.assertEqual(free_target["start_bytes"], 300)
+            self.assertEqual(free_target["size_bytes"], 300)
+        finally:
+            partition_map.close()
+
+    def test_unverified_gray_gap_is_not_selectable_as_free_space(self):
+        partition_map = PartitionMap()
+        try:
+            partition_map.resize(1000, 60)
+            partition_map.set_data(
+                [{"Offset": 100, "Size": 200}],
+                1000,
+                free_extents=[(300, 900, 600)],
+                geometry_verified=False,
+            )
+            target = partition_map._segment_at_position(QPoint(600, 30))
+            self.assertEqual(target["kind"], "unknown")
+        finally:
+            partition_map.close()
+
+    def test_map_context_menu_requests_creation_for_the_clicked_extent_only(self):
+        partition_map = PartitionMap()
+        requested = []
+        try:
+            target = {
+                "kind": "free_extent",
+                "index": 1,
+                "start_bytes": 4096,
+                "size_bytes": 8 * 1024 * 1024,
+                "offset_bytes": 8192,
+            }
+            partition_map.new_partition_requested.connect(requested.append)
+            with patch.object(
+                partition_map,
+                "_exec_context_menu",
+                side_effect=lambda menu, *args: menu.actions()[0].trigger(),
+            ):
+                partition_map._show_segment_context_menu(target, QPoint(10, 10))
+            self.assertEqual(len(requested), 1)
+            self.assertEqual(requested[0]["start_bytes"], 4096)
+            self.assertEqual(requested[0]["size_bytes"], 8 * 1024 * 1024)
+        finally:
+            partition_map.close()
+
+
+    def test_partition_context_menu_lists_but_disables_unimplemented_writes(self):
+        partition_map = PartitionMap()
+        captured = []
+        target = {
+            "kind": "partition",
+            "index": 0,
+            "start_bytes": 1024 * 1024,
+            "size_bytes": 4 * 1024 * 1024,
+        }
+        try:
+            with patch.object(
+                partition_map,
+                "_exec_context_menu",
+                side_effect=lambda menu, *args: captured.extend(
+                    (action.text(), action.isEnabled(), action.toolTip())
+                    for action in menu.actions()
+                ),
+            ):
+                partition_map._show_segment_context_menu(target, QPoint(10, 10))
+
+            states = {label: (enabled, tip) for label, enabled, tip in captured if label}
+            self.assertTrue(states["查看分区属性"][0])
+            for label in ("删除分区", "格式化分区", "扩容 / 调整分区大小", "复制分区"):
+                self.assertFalse(states[label][0])
+                self.assertIn("暂不可用", states[label][1])
+        finally:
+            partition_map.close()
+
     def test_partition_map_only_divides_between_partitions(self):
         partition_map = PartitionMap()
         try:
@@ -116,12 +365,14 @@ class MainWindowConstructionTests(unittest.TestCase):
             partition_map.set_data(
                 [
                     {
+                        "Offset": 0,
                         "Size": 600,
                         "SizeUsed": 200,
                         "SizeRemaining": 400,
                         "DriveLetter": "D",
                     },
                     {
+                        "Offset": 600,
                         "Size": 300,
                         "SizeUsed": 100,
                         "SizeRemaining": 200,
@@ -147,6 +398,83 @@ class MainWindowConstructionTests(unittest.TestCase):
             )
         finally:
             partition_map.close()
+
+
+    def test_enlarged_efi_and_msr_blocks_keep_exact_partition_hit_targets(self):
+        partition_map = PartitionMap()
+        try:
+            partition_map.resize(1000, 60)
+            parts = [
+                {
+                    "Offset": 0,
+                    "Size": 200,
+                    "GptType": PartitionMap.EFI_GUID,
+                    "PartitionTypeName": "EFI system partition",
+                },
+                {
+                    "Offset": 200,
+                    "Size": 200,
+                    "GptType": PartitionMap.MSR_GUID,
+                    "PartitionTypeName": "Microsoft reserved partition",
+                },
+                {
+                    "Offset": 400,
+                    "Size": 899600,
+                    "DriveLetter": "F",
+                    "SizeUsed": 100000,
+                    "SizeRemaining": 799600,
+                },
+            ]
+            partition_map.set_data(
+                parts, 1_000_000, partition_indices=[4, 5, 6]
+            )
+            layout = partition_map._display_layout(partition_map._bar_rect().width())
+            widths = {
+                segment["index"]: segment["width"]
+                for segment in layout["segments"]
+                if segment["kind"] == "partition"
+            }
+            self.assertGreaterEqual(widths[0], PartitionMap.SPECIAL_PARTITION_MIN_WIDTH)
+            self.assertGreaterEqual(widths[1], PartitionMap.SPECIAL_PARTITION_MIN_WIDTH)
+
+            efi = next(
+                segment for segment in layout["segments"]
+                if segment.get("index") == 0
+            )
+            efi_x = partition_map._bar_rect().left() + efi["left"] + efi["width"] // 2
+            efi_target = partition_map._segment_at_position(QPoint(efi_x, 30))
+            self.assertEqual(efi_target["kind"], "partition")
+            self.assertEqual(efi_target["index"], 4)
+            self.assertEqual(efi_target["start_bytes"], 0)
+            self.assertEqual(efi_target["size_bytes"], 200)
+
+            msr = next(
+                segment for segment in layout["segments"]
+                if segment.get("index") == 1
+            )
+            msr_x = partition_map._bar_rect().left() + msr["left"] + msr["width"] // 2
+            msr_target = partition_map._segment_at_position(QPoint(msr_x, 30))
+            self.assertEqual(msr_target["kind"], "partition")
+            self.assertEqual(msr_target["index"], 5)
+            self.assertEqual(msr_target["start_bytes"], 200)
+            self.assertEqual(msr_target["size_bytes"], 200)
+        finally:
+            partition_map.close()
+
+    def test_efi_and_msr_partition_labels_use_type_identity(self):
+        self.assertEqual(
+            PartitionMap.special_partition_label({"GptType": PartitionMap.EFI_GUID}),
+            "EFI",
+        )
+        self.assertEqual(
+            PartitionMap.special_partition_label({"GptType": PartitionMap.MSR_GUID}),
+            "MSR",
+        )
+        self.assertEqual(
+            PartitionMap.special_partition_label({"Type": "Reserved"}),
+            "MSR",
+        )
+
 
     def test_partition_map_uses_colors_by_space_state(self):
         self.assertEqual(
@@ -274,12 +602,39 @@ class MainWindowConstructionTests(unittest.TestCase):
             self.assertTrue(hasattr(window, "file_search_progress"))
             self.assertTrue(hasattr(window, "file_search_cancel_button"))
             self.assertTrue(hasattr(window, "file_search_button"))
+            self.assertTrue(hasattr(window, "file_index_button"))
+            self.assertEqual(window.file_index_button.text(), "建立 / 重建 NTFS 索引")
+            self.assertFalse(window.file_index_button.isEnabled())
             self.assertEqual(
                 window.device_list.contextMenuPolicy(),
                 Qt.ContextMenuPolicy.CustomContextMenu,
             )
             self.assertTrue(window.file_preview.isReadOnly())
             self.assertEqual(window.file_vertical_splitter.count(), 2)
+        finally:
+            window.close()
+
+    def test_indexed_ntfs_search_starts_only_on_enter_or_search_button(self):
+        window = MainWindow()
+        try:
+            window._browser_kind = "windows"
+            window._browser_root = "C:\\\\"
+            window.file_search_edit.setEnabled(True)
+            window.file_search_button.setEnabled(True)
+
+            with patch.object(window, "_start_directory_search") as start_search:
+                # Typing or completing the query must not launch a search.
+                window.file_search_edit.setText("project")
+                start_search.assert_not_called()
+
+                # Enter is an explicit search request.
+                window.file_search_edit.returnPressed.emit()
+                start_search.assert_called_once_with("project", force_rebuild=False)
+
+                # The Search button is the other explicit trigger.
+                start_search.reset_mock()
+                window.file_search_button.clicked.emit()
+                start_search.assert_called_once_with("project", force_rebuild=False)
         finally:
             window.close()
 

@@ -2,7 +2,7 @@ name: DiskRescue checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/partition-manager-core]
     paths:
       - "DiskRescue/**"
       - ".github/workflows/diskrescue-checks.yml"
