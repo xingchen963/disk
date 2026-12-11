@@ -540,6 +540,8 @@ def run_windows_vhdx_integration_test(
             "not_boot_or_system_disk": True,
             "gpt_initialized_by_windows": True,
             "ntfs_volume_formatted": True,
+            "vhdx_gpt_no_default_drive_letter": bool(formatted.get("no_default_drive_letter")),
+            "temporary_system_automount_restored": bool(formatted.get("automount_restored")),
             "file_write_flush_readback_sha256": bool(file_io["readback_verified"]),
             **raw_gpt["checks"],
             "gpt_volume_open_handle_detection": transactions["volume_locking"]["open_file_handle_blocks_lock"],
