@@ -218,7 +218,11 @@ class WindowsVHDXDriveLetterAvoidanceTests(unittest.TestCase):
         self.assertEqual(result["volume_path"], volume_guid)
         command = powershell.call_args.args[0]
         self.assertIn("New-Partition -DiskNumber 3 -UseMaximumSize -ErrorAction Stop", command)
-        self.assertIn("Set-Partition -NoDefaultDriveLetter $true", command)
+        self.assertIn("Set-Partition -DiskNumber 3 -PartitionNumber $partition.PartitionNumber", command)
+        self.assertIn("-NoDefaultDriveLetter $true", command)
+        self.assertIn("$partition.NoDefaultDriveLetter", command)
+        self.assertIn("before formatting", command)
+        self.assertIn("lost during formatting", command)
         self.assertNotIn("-AssignDriveLetter", command)
         self.assertNotIn("-DriveLetter", command)
         self.assertIn("Get-Volume -Partition $partition", command)
