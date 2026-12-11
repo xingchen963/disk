@@ -32,7 +32,11 @@ from .models import (
 )
 from .tables.gpt import parse_gpt
 from .transaction import capture_partition_table_backup
-from .windows_vhdx_backend import WindowsVHDXBackendError, WindowsVHDXDiskBackend
+from .windows_vhdx_backend import (
+    WindowsVHDXBackendError,
+    WindowsVHDXDiskBackend,
+    _VOLUME_GUID_PATH,
+)
 
 
 class WindowsVHDXTransactionTestError(RuntimeError):
@@ -124,17 +128,18 @@ def _run_powershell_json(command: str) -> dict[str, Any]:
         )
     return value
 
-def _remove_generated_volume_access_path(
+def _verify_generated_volume_has_no_drive_letter(
     image_path: Path,
     *,
-    drive_letter: str,
+    expected_volume_path: str,
     expected_size_bytes: int,
 ) -> dict[str, Any]:
-    letter = str(drive_letter or "").strip().rstrip(":").upper()
-    if len(letter) != 1 or not letter.isalpha():
-        raise WindowsVHDXTransactionTestError("the generated VHDX has no valid temporary drive letter")
+    """Verify the exact VHDX volume is accessible only by its volume GUID path."""
+    expected_path = str(expected_volume_path or "").strip().rstrip("\\")
+    if not _VOLUME_GUID_PATH.fullmatch(expected_path):
+        raise WindowsVHDXTransactionTestError("the generated VHDX has no valid volume GUID path")
     image = _ps_quote(str(image_path))
-    wanted_letter = _ps_quote(letter)
+    wanted_volume = _ps_quote(expected_path)
     command = (
         f"$image = Get-DiskImage -ImagePath {image} -ErrorAction Stop; "
         "if (-not $image.Attached) { throw 'generated VHDX is no longer attached' }; "
@@ -143,40 +148,27 @@ def _remove_generated_volume_access_path(
         "$disk = $disks[0]; "
         "if ([string]$disk.BusType -ne 'File Backed Virtual') { throw 'refusing non-VHDX bus type' }; "
         f"if ([int64]$disk.Size -ne {int(expected_size_bytes)}) {{ throw 'VHDX capacity changed' }}; "
-        "$letter = " + wanted_letter + "; "
-        "$parts = @(Get-Partition -DiskNumber $disk.Number -ErrorAction Stop | "
-        "Where-Object { [string]$_.DriveLetter -eq $letter }); "
-        "if ($parts.Count -ne 1) { throw 'temporary drive letter does not belong to exactly one VHDX partition' }; "
+        "$parts = @(Get-Partition -DiskNumber $disk.Number -ErrorAction Stop); "
+        "if ($parts.Count -ne 1) { throw 'generated VHDX does not have exactly one test partition' }; "
         "$partition = $parts[0]; "
+        "if (-not [string]::IsNullOrWhiteSpace([string]$partition.DriveLetter)) { "
+        "throw 'VHDX test partition unexpectedly has a drive letter' }; "
         "$volumes = @(Get-Volume -Partition $partition -ErrorAction Stop); "
         "if ($volumes.Count -ne 1) { throw 'VHDX partition does not map to exactly one volume' }; "
         "$volumePath = ([string]$volumes[0].Path).TrimEnd([char]92); "
-        "if ([string]::IsNullOrWhiteSpace($volumePath) -or -not $volumePath.StartsWith('\\\\?\\Volume{')) { "
-        "  throw 'Windows did not return a valid volume GUID path for the VHDX partition' "
-        "}; "
+        f"if ($volumePath -ne {wanted_volume}) {{ throw 'VHDX volume GUID path changed' }}; "
         "$otherPaths = @($partition.AccessPaths | Where-Object { "
-        "  -not [string]::IsNullOrWhiteSpace([string]$_) -and "
-        "  ([string]$_).TrimEnd([char]92) -ne $volumePath -and "
-        "  ([string]$_).TrimEnd([char]92) -ne ($letter + ':') "
-        "}); "
-        "if ($otherPaths.Count -ne 0) { throw 'VHDX partition has an additional directory mount path' }; "
-        "Remove-PartitionAccessPath -DiskNumber $disk.Number "
-        "-PartitionNumber $partition.PartitionNumber -AccessPath ($letter + ':') -ErrorAction Stop; "
-        "$updated = Get-Partition -DiskNumber $disk.Number -PartitionNumber $partition.PartitionNumber -ErrorAction Stop; "
-        "$remaining = @($updated.AccessPaths | Where-Object { "
-        "  -not [string]::IsNullOrWhiteSpace([string]$_) -and "
-        "  ([string]$_).TrimEnd([char]92) -ne $volumePath "
-        "}); "
-        "if ($remaining.Count -ne 0 -or [string]$updated.DriveLetter -ne '') { throw 'VHDX still has a mounted drive-letter or directory path after removal' }; "
-        "[pscustomobject]@{ removed=$true; disk_number=[int]$disk.Number; "
-        "partition_number=[int]$partition.PartitionNumber; drive_letter=$letter; "
-        "volume_paths=@($volumePath); unique_id=[string]$disk.UniqueId }"
+        "-not [string]::IsNullOrWhiteSpace([string]$_) -and "
+        "([string]$_).TrimEnd([char]92) -ne $volumePath }); "
+        "if ($otherPaths.Count -ne 0) { throw 'VHDX partition has a drive-letter or directory mount path' }; "
+        "[pscustomobject]@{ drive_letter_absent=$true; disk_number=[int]$disk.Number; "
+        "partition_number=[int]$partition.PartitionNumber; volume_paths=@($volumePath); "
+        "unique_id=[string]$disk.UniqueId }"
     )
     result = _run_powershell_json(command)
-    if not bool(result.get("removed")):
-        raise WindowsVHDXTransactionTestError("Windows did not confirm VHDX volume unmount")
+    if not bool(result.get("drive_letter_absent")):
+        raise WindowsVHDXTransactionTestError("Windows did not confirm the VHDX has no drive letter")
     return result
-
 
 def _delete_volume_probe_file(volume_path: str, file_name: str) -> None:
     full_path = str(volume_path).rstrip("\\") + "\\" + file_name
@@ -408,7 +400,7 @@ def run_vhdx_gpt_transaction_integration(
     image_path: str | os.PathLike[str],
     *,
     expected_size_bytes: int,
-    drive_letter: str,
+    volume_path: str,
     workspace: str | os.PathLike[str],
     on_write_phase_started: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
@@ -418,9 +410,9 @@ def run_vhdx_gpt_transaction_integration(
     if image.parent != workspace_path:
         raise WindowsVHDXTransactionTestError("VHDX path is outside its generated private workspace")
 
-    access_path_result = _remove_generated_volume_access_path(
+    access_path_result = _verify_generated_volume_has_no_drive_letter(
         image,
-        drive_letter=drive_letter,
+        expected_volume_path=volume_path,
         expected_size_bytes=expected_size_bytes,
     )
     raw_volume_paths = access_path_result.get("volume_paths") or []
