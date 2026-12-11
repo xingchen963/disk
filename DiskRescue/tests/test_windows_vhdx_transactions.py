@@ -1,7 +1,14 @@
 import subprocess
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
+from diskrescue.partition.windows_vhdx_test import (
+    WindowsVHDXTestError,
+    _exercise_volume_file_io,
+    _initialize_and_format_vhd,
+)
 
 from diskrescue.partition.windows_vhdx_transactions import (
     WindowsVHDXTransactionTestError,
@@ -185,6 +192,62 @@ class WindowsVHDXPowerShellResultTests(unittest.TestCase):
                     "Access is denied",
                 ):
                     _run_powershell("Remove-Item -LiteralPath 'C:\\protected.tmp' -Force")
+
+class WindowsVHDXDriveLetterAvoidanceTests(unittest.TestCase):
+    def test_format_disables_default_drive_letter_and_returns_volume_guid(self):
+        volume_guid = r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}"
+        formatted = {
+            "volume_path": volume_guid,
+            "partition_offset": 65536,
+            "partition_size": 134086656,
+            "filesystem": "NTFS",
+            "label": "DiskRescueVHDTest",
+            "partition_style": "GPT",
+        }
+        with patch(
+            "diskrescue.partition.windows_vhdx_test._run_powershell_json",
+            return_value=formatted.copy(),
+        ) as powershell:
+            result = _initialize_and_format_vhd(
+                {"number": 3, "unique_id": "6002248012345678"},
+                Path(
+                    r"C:\Windows\Temp\DiskRescue-VHDX-Test-"
+                    r"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\DiskRescue-Disposable.vhdx"
+                ),
+            )
+        self.assertEqual(result["volume_path"], volume_guid)
+        command = powershell.call_args.args[0]
+        self.assertIn("New-Partition -DiskNumber 3 -UseMaximumSize -ErrorAction Stop", command)
+        self.assertIn("Set-Partition -NoDefaultDriveLetter $true", command)
+        self.assertNotIn("-AssignDriveLetter", command)
+        self.assertNotIn("-DriveLetter", command)
+        self.assertIn("Get-Volume -Partition $partition", command)
+        self.assertIn("$volume.Path", command)
+        self.assertNotIn("Remove-PartitionAccessPath", command)
+
+    def test_format_rejects_a_drive_letter_instead_of_volume_guid(self):
+        with patch(
+            "diskrescue.partition.windows_vhdx_test._run_powershell_json",
+            return_value={
+                "volume_path": "H:",
+                "filesystem": "NTFS",
+                "partition_style": "GPT",
+            },
+        ):
+            with self.assertRaisesRegex(
+                WindowsVHDXTestError, "valid unmounted VHDX volume GUID path"
+            ):
+                _initialize_and_format_vhd(
+                    {"number": 3, "unique_id": "6002248012345678"},
+                    Path(
+                        r"C:\Windows\Temp\DiskRescue-VHDX-Test-"
+                        r"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\DiskRescue-Disposable.vhdx"
+                    ),
+                )
+
+    def test_file_io_refuses_a_drive_letter_path(self):
+        with self.assertRaisesRegex(WindowsVHDXTestError, "invalid VHDX volume GUID"):
+            _exercise_volume_file_io("H:\\")
 
 
 if __name__ == "__main__":
