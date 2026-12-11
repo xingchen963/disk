@@ -600,7 +600,7 @@ def run_vhdx_gpt_transaction_integration(
 
     return {
         "result": "PASS",
-        "drive_letter_unmounted_before_raw_writes": True,
+        "drive_letter_never_assigned_before_raw_writes": True,
         "volume_access_path": access_path_result,
         "volume_locking": volume_locking_result,
         "backend": "WindowsVHDXDiskBackend",
@@ -620,7 +620,7 @@ def run_vhdx_gpt_transaction_integration(
             "A writable raw-device handle was opened only after Windows mapped the exact generated path to File Backed Virtual.",
             "Every write rechecked VHDX path, disk number, UniqueId, geometry, boot/system flags, and device-number IOCTL.",
             "Writes were restricted to the five parser-verified GPT metadata extents; no partition-data or file-system data range was writable.",
-            "The temporary NTFS drive letter was removed before raw virtual-disk writes.",
+            "The temporary NTFS volume was never assigned a drive letter; file I/O and locking used its verified volume GUID path.",
             "Fresh backend and journal-store instances were used for interrupted recovery; this models application restart, not sudden power-loss certification.",
             "The host volume stores the disposable VHDX and journals as ordinary files.",
         ],
