@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from diskrescue.partition.windows_vhdx_transactions import (
     WindowsVHDXTransactionTestError,
-    _remove_generated_volume_access_path,
+    _verify_generated_volume_has_no_drive_letter,
     _run_powershell,
     _run_powershell_json,
 )
@@ -36,30 +36,46 @@ class WindowsVHDXPowerShellResultTests(unittest.TestCase):
             ),
         )
 
-    def test_drive_letter_removal_uses_volume_path_from_get_volume(self):
+    def test_vhdx_volume_verification_never_assigns_or_removes_a_drive_letter(self):
         guid = r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}"
         with patch(
             "diskrescue.partition.windows_vhdx_transactions._run_powershell_json",
             return_value={
-                "removed": True,
+                "drive_letter_absent": True,
                 "disk_number": 3,
                 "volume_paths": [guid],
                 "unique_id": "test-vhdx",
             },
         ) as powershell:
-            result = _remove_generated_volume_access_path(
-                r"C:\Windows\Temp\DiskRescue-VHDX-Test-"
-                r"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\DiskRescue-Disposable.vhdx",
-                drive_letter="H",
+            result = _verify_generated_volume_has_no_drive_letter(
+                Path(
+                    r"C:\Windows\Temp\DiskRescue-VHDX-Test-"
+                    r"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\DiskRescue-Disposable.vhdx"
+                ),
+                expected_volume_path=guid,
                 expected_size_bytes=128 * 1024 * 1024,
             )
-        self.assertTrue(result["removed"])
+        self.assertTrue(result["drive_letter_absent"])
         command = powershell.call_args.args[0]
         self.assertIn("Get-Volume -Partition $partition", command)
-        self.assertIn("$volumes[0].Path", command)
-        self.assertIn("([string]$_).TrimEnd([char]92) -ne $volumePath", command)
-        self.assertIn("-AccessPath ($letter + ':')", command)
-        self.assertNotIn("ConvertTo-Json", command)
+        self.assertIn("$partition.DriveLetter", command)
+        self.assertIn("$volumePath -ne " + "'" + guid + "'", command)
+        self.assertNotIn("Remove-PartitionAccessPath", command)
+        self.assertNotIn("-AccessPath", command)
+
+    def test_vhdx_volume_verification_rejects_invalid_volume_guid_before_powershell(self):
+        with patch(
+            "diskrescue.partition.windows_vhdx_transactions._run_powershell_json"
+        ) as powershell:
+            with self.assertRaisesRegex(
+                WindowsVHDXTransactionTestError, "valid volume GUID path"
+            ):
+                _verify_generated_volume_has_no_drive_letter(
+                    Path(r"C:\\Windows\\Temp\\DiskRescue-VHDX-Test"),
+                    expected_volume_path=r"H:\\",
+                    expected_size_bytes=128 * 1024 * 1024,
+                )
+        powershell.assert_not_called()
 
     def test_json_helper_serializes_the_final_result_to_console_stdout(self):
         completed = subprocess.CompletedProcess(
