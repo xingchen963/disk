@@ -21,6 +21,7 @@ from diskrescue.partition.windows_vhdx_backend import (
     WindowsVHDXBackendError,
     WindowsVHDXDiskBackend,
     _VOLUME_GUID_PATH,
+    _host_volume_identity,
     _query_vhdx_volume_paths,
     _validate_private_vhdx_path,
 )
@@ -100,6 +101,26 @@ class WindowsVHDXBackendSafetyTests(unittest.TestCase):
             self._backend_shell()._validate_record(
                 _record(serial_number=PROTECTED_TEST_DISK_SERIAL)
             )
+    def test_host_volume_disk_lookup_uses_partition_object_not_nullable_number(self):
+        expected = {
+            "drive_type": 3,
+            "filesystem": "NTFS",
+            "serial_number": "HOST-DISK-SERIAL",
+            "bus_type": "NVMe",
+        }
+        with patch(
+            "diskrescue.partition.windows_vhdx_backend._run_powershell_json",
+            return_value=expected,
+        ) as powershell:
+            result = _host_volume_identity(
+                Path(r"C:\Windows\Temp\DiskRescue-VHDX-Test-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            )
+        self.assertEqual(result, expected)
+        command = powershell.call_args.args[0]
+        self.assertIn("Get-Disk -Partition $_ -ErrorAction Stop", command)
+        self.assertNotIn("Get-Disk -Number", command)
+        self.assertIn("$parts.Count -eq 0", command)
+        self.assertIn("$null -eq $disk.Number", command)
 
     def test_unaligned_or_unapproved_write_ranges_are_rejected_before_device_io(self):
         backend = self._backend_shell()
