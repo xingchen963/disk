@@ -43,15 +43,11 @@ def _ps_quote(value: str) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def _run_powershell(command: str) -> dict[str, Any]:
+def _execute_powershell(wrapped_command: str) -> subprocess.CompletedProcess[str]:
+    """Run a wrapped PowerShell script and preserve its failure diagnostics."""
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startupinfo.wShowWindow = subprocess.SW_HIDE
-    wrapped_command = (
-        "$ErrorActionPreference = 'Stop'; "
-        "try { " + command + " } "
-        "catch { [Console]::Error.WriteLine($_.ToString()); exit 1 }"
-    )
     proc = subprocess.run(
         [
             "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive",
@@ -74,7 +70,40 @@ def _run_powershell(command: str) -> dict[str, Any]:
         raise WindowsVHDXTransactionTestError(
             f"PowerShell command failed (exit {proc.returncode}): {detail}"
         )
+    return proc
 
+
+def _run_powershell(command: str) -> None:
+    """Run a PowerShell command whose success is its exit code, not its output."""
+    wrapped_command = (
+        "$ErrorActionPreference = 'Stop'; "
+        "try { " + command + " } "
+        "catch { [Console]::Error.WriteLine($_.ToString()); exit 1 }"
+    )
+    _execute_powershell(wrapped_command)
+
+
+def _run_powershell_json(command: str) -> dict[str, Any]:
+    """Run a script and serialize its final success-stream object explicitly."""
+    wrapped_command = (
+        "$ErrorActionPreference = 'Stop'; "
+        "try { "
+        "$__dr_result = @(& { " + command + " }); "
+        "if ($__dr_result.Count -eq 0) { "
+        "throw 'PowerShell command produced no confirmation object' "
+        "}; "
+        "$__dr_value = $__dr_result[$__dr_result.Count - 1]; "
+        "if ($null -eq $__dr_value) { "
+        "throw 'PowerShell command produced a null confirmation object' "
+        "}; "
+        "$__dr_json = ConvertTo-Json -InputObject $__dr_value -Compress -Depth 8; "
+        "if ([string]::IsNullOrWhiteSpace([string]$__dr_json)) { "
+        "throw 'PowerShell could not serialize its confirmation object' "
+        "}; "
+        "[Console]::Out.WriteLine($__dr_json); "
+        "} catch { [Console]::Error.WriteLine($_.ToString()); exit 1 }"
+    )
+    proc = _execute_powershell(wrapped_command)
     output = (proc.stdout or "").strip().lstrip("\ufeff")
     if not output:
         detail = proc.stderr.strip() or "PowerShell returned empty stdout"
@@ -94,7 +123,6 @@ def _run_powershell(command: str) -> dict[str, Any]:
             f"JSON type={type(value).__name__}, value={value!r}"
         )
     return value
-
 
 def _remove_generated_volume_access_path(
     image_path: Path,
@@ -142,9 +170,9 @@ def _remove_generated_volume_access_path(
         "if ($remaining.Count -ne 0 -or [string]$updated.DriveLetter -ne '') { throw 'VHDX still has a mounted drive-letter or directory path after removal' }; "
         "[pscustomobject]@{ removed=$true; disk_number=[int]$disk.Number; "
         "partition_number=[int]$partition.PartitionNumber; drive_letter=$letter; "
-        "volume_paths=@($volumePath); unique_id=[string]$disk.UniqueId } | ConvertTo-Json -Compress"
+        "volume_paths=@($volumePath); unique_id=[string]$disk.UniqueId }"
     )
-    result = _run_powershell(command)
+    result = _run_powershell_json(command)
     if not bool(result.get("removed")):
         raise WindowsVHDXTransactionTestError("Windows did not confirm VHDX volume unmount")
     return result
