@@ -236,6 +236,7 @@ class WindowsVHDXDriveLetterAvoidanceTests(unittest.TestCase):
             "diskrescue.partition.windows_vhdx_test._run_powershell_json",
             return_value={
                 "volume_path": "H:",
+                "no_default_drive_letter": True,
                 "filesystem": "NTFS",
                 "partition_style": "GPT",
             },
