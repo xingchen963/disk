@@ -130,6 +130,13 @@ class WindowsVHDXTestSafetyTests(unittest.TestCase):
                 confirmed_vhdx_only=True,
                 confirmed_gpt_transaction_vhdx_only=False,
             )
+    def test_temporary_system_automount_change_requires_a_third_explicit_opt_in(self):
+        with self.assertRaisesRegex(WindowsVHDXTestError, "system-wide automount-change opt-in"):
+            run_windows_vhdx_integration_test(
+                confirmed_vhdx_only=True,
+                confirmed_gpt_transaction_vhdx_only=True,
+                confirmed_temporary_automount_toggle=False,
+            )
 
     def test_powershell_literal_escaping(self):
         self.assertEqual(_ps_quote("O'Brien"), "'O''Brien'")
