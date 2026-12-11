@@ -7,6 +7,7 @@ from diskrescue.partition.windows_vhdx_transactions import (
     WindowsVHDXTransactionTestError,
     _remove_generated_volume_access_path,
     _run_powershell,
+    _run_powershell_json,
 )
 
 
@@ -38,7 +39,7 @@ class WindowsVHDXPowerShellResultTests(unittest.TestCase):
     def test_drive_letter_removal_uses_volume_path_from_get_volume(self):
         guid = r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}"
         with patch(
-            "diskrescue.partition.windows_vhdx_transactions._run_powershell",
+            "diskrescue.partition.windows_vhdx_transactions._run_powershell_json",
             return_value={
                 "removed": True,
                 "disk_number": 3,
@@ -58,8 +59,9 @@ class WindowsVHDXPowerShellResultTests(unittest.TestCase):
         self.assertIn("$volumes[0].Path", command)
         self.assertIn("([string]$_).TrimEnd([char]92) -ne $volumePath", command)
         self.assertIn("-AccessPath ($letter + ':')", command)
+        self.assertNotIn("ConvertTo-Json", command)
 
-    def test_powershell_json_object_is_returned(self):
+    def test_json_helper_serializes_the_final_result_to_console_stdout(self):
         completed = subprocess.CompletedProcess(
             args=["powershell.exe"], returncode=0,
             stdout='{"removed":true,"disk_number":3}', stderr="",
@@ -70,14 +72,18 @@ class WindowsVHDXPowerShellResultTests(unittest.TestCase):
                 "diskrescue.partition.windows_vhdx_transactions.subprocess.run",
                 return_value=completed,
             ) as runner:
-                value = _run_powershell("$result = [pscustomobject]@{ removed = $true }; $result | ConvertTo-Json -Compress")
+                value = _run_powershell_json(
+                    "[pscustomobject]@{ removed = $true; disk_number = 3 }"
+                )
         self.assertTrue(value["removed"])
         command = runner.call_args.args[0][-1]
         self.assertIn("try {", command)
         self.assertIn("catch {", command)
-        self.assertIn("exit 1", command)
+        self.assertIn("$__dr_result = @(& {", command)
+        self.assertIn("ConvertTo-Json -InputObject $__dr_value", command)
+        self.assertIn("[Console]::Out.WriteLine($__dr_json)", command)
 
-    def test_powershell_terminating_error_preserves_diagnostic(self):
+    def test_json_helper_preserves_powershell_failure_diagnostic(self):
         completed = subprocess.CompletedProcess(
             args=["powershell.exe"], returncode=1,
             stdout="", stderr="The volume does not have a drive letter.",
@@ -92,9 +98,9 @@ class WindowsVHDXPowerShellResultTests(unittest.TestCase):
                     WindowsVHDXTransactionTestError,
                     "The volume does not have a drive letter",
                 ):
-                    _run_powershell("throw 'The volume does not have a drive letter.'")
+                    _run_powershell_json("throw 'The volume does not have a drive letter.'")
 
-    def test_empty_powershell_output_is_not_reported_as_opaque_json_failure(self):
+    def test_json_helper_rejects_empty_stdout_with_diagnostic(self):
         completed = subprocess.CompletedProcess(
             args=["powershell.exe"], returncode=0, stdout="", stderr="",
         )
@@ -108,11 +114,12 @@ class WindowsVHDXPowerShellResultTests(unittest.TestCase):
                     WindowsVHDXTransactionTestError,
                     "no volume-detach confirmation.*empty stdout",
                 ):
-                    _run_powershell("$null")
+                    _run_powershell_json("[pscustomobject]@{ removed = $true }")
 
     def test_non_object_json_is_rejected_with_actual_type(self):
         completed = subprocess.CompletedProcess(
-            args=["powershell.exe"], returncode=0, stdout="null", stderr="",
+            args=["powershell.exe"], returncode=0,
+            stdout="null", stderr="",
         )
         patches = self._patch_startupinfo()
         with patches[0], patches[1], patches[2], patches[3]:
@@ -124,7 +131,44 @@ class WindowsVHDXPowerShellResultTests(unittest.TestCase):
                     WindowsVHDXTransactionTestError,
                     "JSON type=NoneType",
                 ):
-                    _run_powershell("ConvertTo-Json -InputObject $null")
+                    _run_powershell_json("[pscustomobject]@{ value = $null }")
+
+    def test_plain_powershell_command_allows_empty_stdout_on_success(self):
+        completed = subprocess.CompletedProcess(
+            args=["powershell.exe"], returncode=0, stdout="", stderr="",
+        )
+        patches = self._patch_startupinfo()
+        with patches[0], patches[1], patches[2], patches[3]:
+            with patch(
+                "diskrescue.partition.windows_vhdx_transactions.subprocess.run",
+                return_value=completed,
+            ) as runner:
+                self.assertIsNone(
+                    _run_powershell(
+                        "Remove-Item -LiteralPath 'C:\\Temp\\probe.tmp' -Force; "
+                        "if (Test-Path 'C:\\Temp\\probe.tmp') { throw 'probe remains' }"
+                    )
+                )
+        command = runner.call_args.args[0][-1]
+        self.assertIn("try {", command)
+        self.assertNotIn("ConvertTo-Json", command)
+
+    def test_plain_powershell_command_preserves_failure_diagnostic(self):
+        completed = subprocess.CompletedProcess(
+            args=["powershell.exe"], returncode=1,
+            stdout="", stderr="Access is denied.",
+        )
+        patches = self._patch_startupinfo()
+        with patches[0], patches[1], patches[2], patches[3]:
+            with patch(
+                "diskrescue.partition.windows_vhdx_transactions.subprocess.run",
+                return_value=completed,
+            ):
+                with self.assertRaisesRegex(
+                    WindowsVHDXTransactionTestError,
+                    "Access is denied",
+                ):
+                    _run_powershell("Remove-Item -LiteralPath 'C:\\protected.tmp' -Force")
 
 
 if __name__ == "__main__":
