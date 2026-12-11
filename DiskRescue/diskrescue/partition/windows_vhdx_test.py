@@ -142,10 +142,19 @@ def _run_powershell_json(command: str, *, timeout: int = 45) -> dict[str, Any] |
     if proc.returncode != 0:
         detail = proc.stderr.strip() or proc.stdout.strip() or f"PowerShell exit code {proc.returncode}"
         raise WindowsVHDXTestError(detail)
+    output = (proc.stdout or "").strip().lstrip("\\ufeff")
+    if not output:
+        raise WindowsVHDXTestError(
+            "PowerShell returned an empty JSON response; "
+            f"stderr={proc.stderr.strip()[-1200:]!r}"
+        )
     try:
-        result = json.loads(proc.stdout or "null")
+        result = json.loads(output)
     except json.JSONDecodeError as exc:
-        raise WindowsVHDXTestError(f"PowerShell JSON response is invalid: {exc}") from exc
+        raise WindowsVHDXTestError(
+            f"PowerShell JSON response is invalid: {exc}; "
+            f"stdout={output[-1200:]!r}; stderr={proc.stderr.strip()[-1200:]!r}"
+        ) from exc
     return result
 
 
@@ -308,12 +317,13 @@ def _initialize_and_format_vhd(
         "if ([string]::IsNullOrWhiteSpace($volumePath) -or -not $volumePath.StartsWith('\\\\?\\Volume{')) { throw 'Windows did not return a valid volume GUID path for the VHDX partition' }; "
         "$otherPaths = @($partition.AccessPaths | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) -and ([string]$_).TrimEnd([char]92) -ne $volumePath }); "
         "if ($otherPaths.Count -ne 0) { throw 'VHDX partition has a drive-letter or directory mount point' }; "
-        "[pscustomobject]@{ volume_path = $volumePath; no_default_drive_letter = [bool]$partition.NoDefaultDriveLetter; "
+        "$formatted = [pscustomobject]@{ volume_path = $volumePath; no_default_drive_letter = [bool]$partition.NoDefaultDriveLetter; "
         "automount_initially_enabled = [bool]$automountInitiallyEnabled; "
         "automount_temporarily_disabled = [bool]($automountInitiallyEnabled); automount_restored = [bool]$automountRestored; "
         "partition_offset = [int64]$partition.Offset; partition_size = [int64]$partition.Size; "
         "filesystem = [string]$volume.FileSystem; label = [string]$volume.FileSystemLabel; "
-        "partition_style = [string](Get-Disk -Number " + str(number) + ").PartitionStyle } | ConvertTo-Json -Compress; "
+        "partition_style = [string](Get-Disk -Number " + str(number) + ").PartitionStyle }; "
+        "[Console]::Out.WriteLine((ConvertTo-Json -InputObject $formatted -Compress -Depth 8)); "
         "} finally { "
         "if ($automountDisabledByTest) { "
         "& (Join-Path $env:SystemRoot 'System32\\mountvol.exe') /E | Out-Null; "
@@ -327,7 +337,10 @@ def _initialize_and_format_vhd(
     )
     result = _run_powershell_json(command)
     if not isinstance(result, dict):
-        raise WindowsVHDXTestError("Windows returned an invalid formatted-volume identity")
+        raise WindowsVHDXTestError(
+            "Windows returned an invalid formatted-volume identity: "
+            f"JSON type={type(result).__name__}, value={result!r}"
+        )
     if str(result.get("filesystem") or "").casefold() != "ntfs":
         raise WindowsVHDXTestError("Windows did not report NTFS on the VHDX test volume")
     if str(result.get("partition_style") or "").casefold() != "gpt":
