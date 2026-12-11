@@ -201,6 +201,9 @@ class WindowsVHDXDriveLetterAvoidanceTests(unittest.TestCase):
             "partition_offset": 65536,
             "partition_size": 134086656,
             "no_default_drive_letter": True,
+            "automount_initially_enabled": True,
+            "automount_temporarily_disabled": True,
+            "automount_restored": True,
             "filesystem": "NTFS",
             "label": "DiskRescueVHDTest",
             "partition_style": "GPT",
@@ -215,6 +218,7 @@ class WindowsVHDXDriveLetterAvoidanceTests(unittest.TestCase):
                     r"C:\Windows\Temp\DiskRescue-VHDX-Test-"
                     r"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\DiskRescue-Disposable.vhdx"
                 ),
+                confirmed_temporary_automount_toggle=True,
             )
         self.assertEqual(result["volume_path"], volume_guid)
         command = powershell.call_args.args[0]
@@ -225,6 +229,14 @@ class WindowsVHDXDriveLetterAvoidanceTests(unittest.TestCase):
         self.assertIn("before formatting", command)
         self.assertIn("lost during formatting", command)
         self.assertIn("no_default_drive_letter = [bool]$partition.NoDefaultDriveLetter", command)
+        self.assertIn("HKLM:\\SYSTEM\\CurrentControlSet\\Services\\mountmgr", command)
+        self.assertIn("mountvol.exe", command)
+        self.assertIn("/N", command)
+        self.assertIn("/E", command)
+        self.assertLess(command.index("/N"), command.index("New-Partition"))
+        self.assertLess(command.index("Set-Partition"), command.index("/E"))
+        self.assertLess(command.index("/E"), command.index("Format-Volume"))
+        self.assertIn("automount_restored = [bool]$automountRestored", command)
         self.assertNotIn("-AssignDriveLetter", command)
         self.assertNotIn("-DriveLetter", command)
         self.assertIn("Get-Volume -Partition $partition", command)
@@ -237,6 +249,7 @@ class WindowsVHDXDriveLetterAvoidanceTests(unittest.TestCase):
             return_value={
                 "volume_path": "H:",
                 "no_default_drive_letter": True,
+                "automount_restored": True,
                 "filesystem": "NTFS",
                 "partition_style": "GPT",
             },
@@ -250,7 +263,22 @@ class WindowsVHDXDriveLetterAvoidanceTests(unittest.TestCase):
                         r"C:\Windows\Temp\DiskRescue-VHDX-Test-"
                         r"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\DiskRescue-Disposable.vhdx"
                     ),
+                    confirmed_temporary_automount_toggle=True,
                 )
+
+    def test_format_requires_explicit_temporary_system_automount_opt_in(self):
+        with patch(
+            "diskrescue.partition.windows_vhdx_test._run_powershell_json"
+        ) as powershell:
+            with self.assertRaisesRegex(
+                WindowsVHDXTestError, "temporary system-wide Windows automount change"
+            ):
+                _initialize_and_format_vhd(
+                    {"number": 3, "unique_id": "6002248012345678"},
+                    Path(r"C:\\Windows\\Temp\\DiskRescue-VHDX-Test"),
+                    confirmed_temporary_automount_toggle=False,
+                )
+        powershell.assert_not_called()
 
     def test_file_io_refuses_a_drive_letter_path(self):
         with self.assertRaisesRegex(WindowsVHDXTestError, "invalid VHDX volume GUID"):
