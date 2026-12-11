@@ -142,7 +142,7 @@ class WindowsVHDXTestSafetyTests(unittest.TestCase):
     def test_powershell_json_helper_returns_one_explicit_object(self):
         completed = subprocess.CompletedProcess(
             args=["powershell.exe"], returncode=0,
-            stdout='{"volume_path":"\\\\?\\\\Volume{12345678-1234-1234-1234-1234567890ab}","filesystem":"NTFS"}',
+            stdout='{"volume_path":"\\\\\\\\?\\\\Volume{12345678-1234-1234-1234-1234567890ab}","filesystem":"NTFS"}',
             stderr="",
         )
         with patch(
