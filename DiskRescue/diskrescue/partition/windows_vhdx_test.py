@@ -13,6 +13,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import uuid
@@ -261,14 +262,25 @@ def _initialize_and_format_vhd(
         "if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false -ErrorAction Stop }; "
         "if ($disk.IsReadOnly) { Set-Disk -Number $disk.Number -IsReadOnly $false -ErrorAction Stop }; "
         f"Initialize-Disk -Number {number} -PartitionStyle GPT -ErrorAction Stop | Out-Null; "
-        f"$partition = New-Partition -DiskNumber {number} -UseMaximumSize -AssignDriveLetter -ErrorAction Stop; "
+        f"$partition = New-Partition -DiskNumber {number} -UseMaximumSize -NoDefaultDriveLetter -ErrorAction Stop; "
         "$partition | Format-Volume -FileSystem NTFS -NewFileSystemLabel 'DiskRescueVHDTest' "
         "-AllocationUnitSize 4096 -Confirm:$false -Force -ErrorAction Stop | Out-Null; "
-        "$partition = Get-Partition -DiskNumber " + str(number) + " -ErrorAction Stop | "
-        "Where-Object { $_.DriveLetter } | Select-Object -First 1; "
-        "if ($null -eq $partition) { throw 'formatted VHDX partition has no drive letter' }; "
-        "$volume = Get-Volume -DriveLetter $partition.DriveLetter -ErrorAction Stop; "
-        "[pscustomobject]@{ drive_letter = [string]$partition.DriveLetter; "
+        f"$parts = @(Get-Partition -DiskNumber {number} -ErrorAction Stop); "
+        "if ($parts.Count -ne 1) { throw 'formatted VHDX does not have exactly one partition' }; "
+        "$partition = $parts[0]; "
+        "if (-not [string]::IsNullOrWhiteSpace([string]$partition.DriveLetter)) { "
+        "throw 'VHDX partition unexpectedly received a drive letter' }; "
+        "$volumes = @(Get-Volume -Partition $partition -ErrorAction Stop); "
+        "if ($volumes.Count -ne 1) { throw 'formatted VHDX partition does not map to exactly one volume' }; "
+        "$volume = $volumes[0]; "
+        "$volumePath = ([string]$volume.Path).TrimEnd([char]92); "
+        "if ([string]::IsNullOrWhiteSpace($volumePath) -or -not $volumePath.StartsWith('\\\\?\\Volume{')) { "
+        "throw 'Windows did not return a valid volume GUID path for the VHDX partition' }; "
+        "$otherPaths = @($partition.AccessPaths | Where-Object { "
+        "-not [string]::IsNullOrWhiteSpace([string]$_) -and "
+        "([string]$_).TrimEnd([char]92) -ne $volumePath }); "
+        "if ($otherPaths.Count -ne 0) { throw 'VHDX partition has a drive-letter or directory mount point' }; "
+        "[pscustomobject]@{ volume_path = $volumePath; "
         "partition_offset = [int64]$partition.Offset; partition_size = [int64]$partition.Size; "
         "filesystem = [string]$volume.FileSystem; label = [string]$volume.FileSystemLabel; "
         "partition_style = [string](Get-Disk -Number " + str(number) + ").PartitionStyle } "
@@ -281,10 +293,11 @@ def _initialize_and_format_vhd(
         raise WindowsVHDXTestError("Windows did not report NTFS on the VHDX test volume")
     if str(result.get("partition_style") or "").casefold() != "gpt":
         raise WindowsVHDXTestError("Windows did not report GPT on the VHDX test disk")
-    if not str(result.get("drive_letter") or "").strip():
-        raise WindowsVHDXTestError("Windows did not assign a drive letter to the VHDX test partition")
+    volume_path = str(result.get("volume_path") or "").strip().rstrip("\\")
+    if not re.fullmatch(r"\\\\\\?\\Volume\{[0-9a-fA-F-]{36}\}", volume_path):
+        raise WindowsVHDXTestError("Windows did not return a valid unmounted VHDX volume GUID path")
+    result["volume_path"] = volume_path
     return result
-
 
 def _verify_raw_gpt(record: dict[str, Any]) -> dict[str, Any]:
     from ..disk_layout import list_windows_disks
@@ -338,13 +351,13 @@ def _verify_raw_gpt(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _exercise_volume_file_io(drive_letter: str) -> dict[str, Any]:
-    drive = str(drive_letter or "").strip().rstrip(":")
-    if len(drive) != 1 or not drive.isalpha():
-        raise WindowsVHDXTestError("invalid assigned VHDX volume drive letter")
-    root = Path(f"{drive}:\\")
+def _exercise_volume_file_io(volume_path: str) -> dict[str, Any]:
+    normalized = str(volume_path or "").strip().rstrip("\\")
+    if not re.fullmatch(r"\\\\\\?\\Volume\{[0-9a-fA-F-]{36}\}", normalized):
+        raise WindowsVHDXTestError("invalid VHDX volume GUID path")
+    root = Path(normalized + "\\")
     if not root.exists():
-        raise WindowsVHDXTestError("assigned VHDX volume is not accessible")
+        raise WindowsVHDXTestError("VHDX volume GUID path is not accessible")
     file_path = root / f"DiskRescue-VHDX-IO-{uuid.uuid4().hex}.bin"
     payload = (b"DiskRescue VHDX integration test\n" + os.urandom(1024 * 1024))
     digest = hashlib.sha256(payload).hexdigest()
@@ -366,7 +379,6 @@ def _exercise_volume_file_io(drive_letter: str) -> dict[str, Any]:
             file_path.unlink(missing_ok=True)
         except OSError:
             pass
-
 
 def _detach_vhdx(image_path: Path) -> None:
     quoted = _ps_quote(str(image_path))
@@ -446,7 +458,7 @@ def run_windows_vhdx_integration_test(
         }
         formatted = _initialize_and_format_vhd(record, image_path)
         report["formatted_volume"] = formatted
-        file_io = _exercise_volume_file_io(formatted["drive_letter"])
+        file_io = _exercise_volume_file_io(formatted["volume_path"])
         report["file_io"] = file_io
         post_format_record = _get_attached_vhd_record(image_path)
         _validate_attached_vhd_record(
@@ -468,7 +480,7 @@ def run_windows_vhdx_integration_test(
         transactions = run_vhdx_gpt_transaction_integration(
             image_path,
             expected_size_bytes=expected_size,
-            drive_letter=formatted["drive_letter"],
+            volume_path=formatted["volume_path"],
             workspace=workspace,
             on_write_phase_started=_mark_gpt_write_phase_started,
         )
