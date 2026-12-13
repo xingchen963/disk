@@ -13,6 +13,7 @@ from diskrescue.partition.windows_vhdx_test import (
     _ps_quote,
     _run_hidden,
     _run_powershell_json as _run_vhdx_test_powershell_json,
+    _run_powershell_json_file as _run_vhdx_test_powershell_json_file,
     _validate_attached_vhd_record,
     _validate_host_volume,
     _validate_size_mib,
@@ -152,6 +153,49 @@ class WindowsVHDXTestSafetyTests(unittest.TestCase):
             result = _run_vhdx_test_powershell_json("[Console]::Out.WriteLine(\'{}\')")
         self.assertIsInstance(result, dict)
         self.assertEqual(result["filesystem"], "NTFS")
+
+    def test_powershell_json_file_helper_reads_utf8_bom_and_removes_result_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result_path = Path(folder) / "formatted-volume.json"
+            completed = subprocess.CompletedProcess(
+                args=["powershell.exe"], returncode=0, stdout="", stderr=""
+            )
+
+            def write_result(*args, **kwargs):
+                result_path.write_text(
+                    '\\ufeff{"filesystem":"NTFS","partition_style":"GPT"}',
+                    encoding="utf-8",
+                )
+                return completed
+
+            with patch(
+                "diskrescue.partition.windows_vhdx_test._run_hidden",
+                side_effect=write_result,
+            ):
+                result = _run_vhdx_test_powershell_json_file(
+                    "Set-Content result.json", result_path
+                )
+            self.assertEqual(result["filesystem"], "NTFS")
+            self.assertEqual(result["partition_style"], "GPT")
+            self.assertFalse(result_path.exists())
+
+    def test_powershell_json_file_helper_reports_missing_result_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result_path = Path(folder) / "missing.json"
+            completed = subprocess.CompletedProcess(
+                args=["powershell.exe"], returncode=0, stdout="", stderr="no result"
+            )
+            with patch(
+                "diskrescue.partition.windows_vhdx_test._run_hidden",
+                return_value=completed,
+            ):
+                with self.assertRaisesRegex(
+                    WindowsVHDXTestError, "expected JSON result file.*no result"
+                ):
+                    _run_vhdx_test_powershell_json_file(
+                        "Set-Content result.json", result_path
+                    )
+            self.assertFalse(result_path.exists())
 
     def test_powershell_json_helper_rejects_empty_output_with_diagnostics(self):
         completed = subprocess.CompletedProcess(
