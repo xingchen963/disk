@@ -209,7 +209,7 @@ class WindowsVHDXDriveLetterAvoidanceTests(unittest.TestCase):
             "partition_style": "GPT",
         }
         with patch(
-            "diskrescue.partition.windows_vhdx_test._run_powershell_json",
+            "diskrescue.partition.windows_vhdx_test._run_powershell_json_file",
             return_value=formatted.copy(),
         ) as powershell:
             result = _initialize_and_format_vhd(
@@ -245,7 +245,10 @@ class WindowsVHDXDriveLetterAvoidanceTests(unittest.TestCase):
         self.assertLess(command.index("/E"), command.index("Format-Volume"))
         self.assertIn("automount_restored = [bool]$automountRestored", command)
         self.assertIn("$formatted = [pscustomobject]@{ volume_path = $volumePath;", command)
-        self.assertIn("[Console]::Out.WriteLine((ConvertTo-Json -InputObject $formatted -Compress -Depth 8))", command)
+        self.assertIn("ConvertTo-Json -InputObject $formatted -Compress -Depth 8", command)
+        self.assertIn("Set-Content -LiteralPath", command)
+        self.assertIn("-Encoding UTF8 -NoNewline", command)
+        self.assertNotIn("[Console]::Out.WriteLine", command)
         self.assertNotIn("| ConvertTo-Json -Compress", command)
         self.assertNotIn("-AssignDriveLetter", command)
         self.assertNotIn("-DriveLetter", command)
@@ -255,7 +258,7 @@ class WindowsVHDXDriveLetterAvoidanceTests(unittest.TestCase):
 
     def test_format_rejects_a_drive_letter_instead_of_volume_guid(self):
         with patch(
-            "diskrescue.partition.windows_vhdx_test._run_powershell_json",
+            "diskrescue.partition.windows_vhdx_test._run_powershell_json_file",
             return_value={
                 "volume_path": "H:",
                 "no_default_drive_letter": True,
@@ -278,7 +281,7 @@ class WindowsVHDXDriveLetterAvoidanceTests(unittest.TestCase):
 
     def test_format_requires_explicit_temporary_system_automount_opt_in(self):
         with patch(
-            "diskrescue.partition.windows_vhdx_test._run_powershell_json"
+            "diskrescue.partition.windows_vhdx_test._run_powershell_json_file"
         ) as powershell:
             with self.assertRaisesRegex(
                 WindowsVHDXTestError, "temporary system-wide Windows automount change"
