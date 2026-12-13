@@ -157,6 +157,48 @@ def _run_powershell_json(command: str, *, timeout: int = 45) -> dict[str, Any] |
         ) from exc
     return result
 
+def _run_powershell_json_file(
+    command: str,
+    output_path: Path,
+    *,
+    timeout: int = 45,
+) -> dict[str, Any] | list[Any]:
+    """Run PowerShell and read JSON from a file, avoiding redirected-console ambiguity."""
+    output_path.unlink(missing_ok=True)
+    try:
+        proc = _run_hidden([
+            "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive",
+            "-ExecutionPolicy", "Bypass", "-Command",
+            "$ErrorActionPreference = 'Stop'; " + command,
+        ], timeout=timeout)
+        if proc.returncode != 0:
+            detail = (
+                proc.stderr.strip()
+                or proc.stdout.strip()
+                or f"PowerShell exit code {proc.returncode}"
+            )
+            raise WindowsVHDXTestError(detail)
+        try:
+            output = output_path.read_text(encoding="utf-8-sig").strip()
+        except FileNotFoundError:
+            output = ""
+        if not output:
+            raise WindowsVHDXTestError(
+                "PowerShell did not write the expected JSON result file; "
+                f"path={str(output_path)!r}; "
+                f"stdout={proc.stdout.strip()[-1200:]!r}; "
+                f"stderr={proc.stderr.strip()[-1200:]!r}"
+            )
+        try:
+            return json.loads(output)
+        except json.JSONDecodeError as exc:
+            raise WindowsVHDXTestError(
+                f"PowerShell JSON result file is invalid: {exc}; "
+                f"path={str(output_path)!r}; content={output[-1200:]!r}"
+            ) from exc
+    finally:
+        output_path.unlink(missing_ok=True)
+
 
 def _run_powershell(command: str, *, timeout: int = 45) -> None:
     proc = _run_hidden([
@@ -263,6 +305,8 @@ def _initialize_and_format_vhd(
         )
     number = int(record["number"])
     image = _ps_quote(str(image_path))
+    result_path = image_path.with_name("formatted-volume.json")
+    result_path_quoted = _ps_quote(str(result_path))
     expected_unique_id = _ps_quote(str(record.get("unique_id") or ""))
     command = (
         f"$image = Get-DiskImage -ImagePath {image} -ErrorAction Stop; "
@@ -323,7 +367,8 @@ def _initialize_and_format_vhd(
         "partition_offset = [int64]$partition.Offset; partition_size = [int64]$partition.Size; "
         "filesystem = [string]$volume.FileSystem; label = [string]$volume.FileSystemLabel; "
         "partition_style = [string](Get-Disk -Number " + str(number) + ").PartitionStyle }; "
-        "[Console]::Out.WriteLine((ConvertTo-Json -InputObject $formatted -Compress -Depth 8)); "
+        f"$formattedJson = ConvertTo-Json -InputObject $formatted -Compress -Depth 8; "
+        f"Set-Content -LiteralPath {result_path_quoted} -Value $formattedJson -Encoding UTF8 -NoNewline; "
         "} finally { "
         "if ($automountDisabledByTest) { "
         "& (Join-Path $env:SystemRoot 'System32\\mountvol.exe') /E | Out-Null; "
@@ -335,7 +380,7 @@ def _initialize_and_format_vhd(
         "}; "
         "}"
     )
-    result = _run_powershell_json(command)
+    result = _run_powershell_json_file(command, result_path)
     if not isinstance(result, dict):
         raise WindowsVHDXTestError(
             "Windows returned an invalid formatted-volume identity: "
