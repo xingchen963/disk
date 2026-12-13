@@ -163,7 +163,8 @@ class WindowsVHDXTestSafetyTests(unittest.TestCase):
 
             def write_result(*args, **kwargs):
                 result_path.write_bytes(
-                    b'\\xef\\xbb\\xbf{"filesystem":"NTFS","partition_style":"GPT"}'
+                    bytes.fromhex("efbbbf")
+                    + b'{"filesystem":"NTFS","partition_style":"GPT"}'
                 )
                 return completed
 
