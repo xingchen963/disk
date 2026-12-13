@@ -314,6 +314,7 @@ MBR_TYPE_NAMES = {
     0xA9: "NetBSD",
     0xAB: "Apple 启动分区",
     0xAF: "Apple HFS/HFS+",
+    0xBF: "Solaris x86 启动分区",
     0xEE: "GPT 保护分区",
     0xEF: "EFI 系统分区",
     0xFD: "Linux RAID",
@@ -329,53 +330,24 @@ def _guid_name(raw_guid: bytes) -> tuple[str, str]:
     return guid, GPT_TYPE_NAMES.get(compact, GPT_TYPE_NAMES.get(guid, f"未知 GPT 类型 {guid}"))
 
 
-def _parse_gpt(raw_disk, sector_size: int) -> tuple[list[dict[str, Any]], str] | None:
-    for header_offset in sorted({512, max(512, sector_size)}):
-        header = raw_disk.read(header_offset, max(512, sector_size))
-        if len(header) < 92 or header[:8] != b"EFI PART":
-            continue
-        entries_lba = struct.unpack_from("<Q", header, 72)[0]
-        entry_count = struct.unpack_from("<I", header, 80)[0]
-        entry_size = struct.unpack_from("<I", header, 84)[0]
-        if not (0 < entry_count <= 4096 and 128 <= entry_size <= 4096):
-            return [], "GPT（分区表参数异常）"
-        table_bytes = min(entry_count * entry_size, 8 * 1024 * 1024)
-        table = raw_disk.read(entries_lba * sector_size, table_bytes)
-        partitions = []
-        actual_count = min(entry_count, len(table) // entry_size)
-        for index in range(actual_count):
-            entry = table[index * entry_size:(index + 1) * entry_size]
-            type_raw = entry[:16]
-            if type_raw == b"\x00" * 16:
-                continue
-            type_guid, type_name = _guid_name(type_raw)
-            first_lba = struct.unpack_from("<Q", entry, 32)[0]
-            last_lba = struct.unpack_from("<Q", entry, 40)[0]
-            attributes = struct.unpack_from("<Q", entry, 48)[0]
-            if last_lba < first_lba:
-                continue
-            name_bytes = entry[56:min(entry_size, 128)]
-            name = name_bytes.decode("utf-16le", errors="ignore").rstrip("\x00").strip()
-            partitions.append({
-                "PartitionNumber": index + 1,
-                "Offset": first_lba * sector_size,
-                "Size": (last_lba - first_lba + 1) * sector_size,
-                "PartitionTypeGuid": type_guid,
-                "PartitionTypeName": type_name,
-                "PartitionName": name,
-                "GptAttributes": attributes,
-                "DriveLetter": "",
-                "Type": "GPT",
-                "IsHidden": bool(attributes & (1 << 62)),
-                "IsSystem": False,
-                "IsBoot": False,
-                "NoDefaultDriveLetter": bool(attributes & (1 << 63)),
-                "IsReadOnly": bool(attributes & (1 << 60)),
-                "IsOffline": False,
-                "_geometry_source": "GPT 原始分区表",
-            })
-        return partitions, "GPT"
-    return None
+def _parse_gpt(
+    raw_disk,
+    sector_size: int,
+    disk_size_bytes: int | None = None,
+) -> tuple[list[dict[str, Any]], str] | None:
+    """Compatibility wrapper for the strict primary/backup GPT parser."""
+    from .partition.tables.gpt import parse_gpt
+
+    if disk_size_bytes is None:
+        disk_size_bytes = getattr(raw_disk, "size_bytes", None)
+        if disk_size_bytes is None and hasattr(raw_disk, "data"):
+            disk_size_bytes = len(raw_disk.data)
+    if not disk_size_bytes:
+        return None
+    parsed = parse_gpt(raw_disk, sector_size, int(disk_size_bytes), _guid_name)
+    if parsed is None:
+        return None
+    return parsed["partitions"], parsed["style"]
 
 
 def _mbr_partition(index: int, part_type: int, start_lba: int, sectors: int, sector_size: int, boot: int = 0) -> dict[str, Any]:
@@ -398,190 +370,273 @@ def _mbr_partition(index: int, part_type: int, start_lba: int, sectors: int, sec
     }
 
 
-def _parse_mbr(raw_disk, sector_size: int, first_sector: bytes) -> tuple[list[dict[str, Any]], str] | None:
-    if len(first_sector) < 512 or first_sector[510:512] != b"\x55\xAA":
+def _parse_mbr(
+    raw_disk,
+    sector_size: int,
+    first_sector: bytes,
+) -> tuple[list[dict[str, Any]], str] | None:
+    """Compatibility wrapper around the strict MBR/EBR parser."""
+    from .partition.tables.mbr import parse_mbr
+
+    disk_size_bytes = getattr(raw_disk, "size_bytes", None)
+    if disk_size_bytes is None and hasattr(raw_disk, "data"):
+        disk_size_bytes = len(raw_disk.data)
+    if not disk_size_bytes:
         return None
-    partitions = []
-    extended_bases = []
-    for slot in range(4):
-        entry = first_sector[446 + slot * 16:462 + slot * 16]
-        boot, part_type = entry[0], entry[4]
-        start_lba, sectors = struct.unpack_from("<II", entry, 8)
-        if part_type == 0 or sectors == 0:
-            continue
-        if part_type in {0x05, 0x0F, 0x85}:
-            extended_bases.append(start_lba)
-            continue
-        if part_type == 0xEE:
-            continue
-        partitions.append(_mbr_partition(slot + 1, part_type, start_lba, sectors, sector_size, boot))
-
-    # Follow the Extended Boot Record chain so logical partitions are not omitted.
-    logical_number = 5
-    for base_lba in extended_bases:
-        current_lba = base_lba
-        visited = set()
-        for _ in range(128):
-            if current_lba in visited:
-                break
-            visited.add(current_lba)
-            ebr = raw_disk.read(current_lba * sector_size, 512)
-            if len(ebr) < 512 or ebr[510:512] != b"\x55\xAA":
-                break
-            first = ebr[446:462]
-            ptype = first[4]
-            relative, sectors = struct.unpack_from("<II", first, 8)
-            if ptype and sectors:
-                partitions.append(_mbr_partition(
-                    logical_number, ptype, current_lba + relative, sectors, sector_size, first[0]
-                ))
-                logical_number += 1
-            link = ebr[462:478]
-            link_type = link[4]
-            next_relative, next_sectors = struct.unpack_from("<II", link, 8)
-            if link_type not in {0x05, 0x0F, 0x85} or next_sectors == 0:
-                break
-            current_lba = base_lba + next_relative
-
-    if any(first_sector[446 + slot * 16 + 4] == 0xEE for slot in range(4)):
-        return partitions, "GPT（保护 MBR 存在，但 GPT 头未读取成功）"
-    return partitions, "MBR"
-
-
-def _parse_apm(raw_disk, first_sector: bytes) -> tuple[list[dict[str, Any]], str] | None:
-    if len(first_sector) < 8 or first_sector[:2] != b"ER":
+    parsed = parse_mbr(raw_disk, sector_size, int(disk_size_bytes), MBR_TYPE_NAMES)
+    if parsed is None:
         return None
-    block_size = struct.unpack_from(">H", first_sector, 2)[0]
-    total_blocks = struct.unpack_from(">I", first_sector, 4)[0]
-    if not (512 <= block_size <= 65536 and total_blocks > 0):
-        return [], "Apple Partition Map（APM，参数异常）"
-    first_map = raw_disk.read(block_size, block_size)
-    if len(first_map) < 16 or first_map[:2] != b"PM":
-        return [], "Apple Partition Map（APM，分区映射不可读）"
-    map_count = struct.unpack_from(">I", first_map, 4)[0]
-    if not (0 < map_count <= 4096):
-        return [], "Apple Partition Map（APM，分区数量异常）"
-    partitions = []
-    for index in range(map_count):
-        entry = raw_disk.read((index + 1) * block_size, block_size)
-        if len(entry) < 80 or entry[:2] != b"PM":
-            continue
-        start_block, block_count = struct.unpack_from(">II", entry, 8)
-        name = entry[16:48].split(b"\x00", 1)[0].decode("mac_roman", errors="replace").strip()
-        part_type = entry[48:80].split(b"\x00", 1)[0].decode("ascii", errors="replace").strip()
-        if block_count <= 0:
-            continue
-        partitions.append({
-            "PartitionNumber": index + 1,
-            "Offset": start_block * block_size,
-            "Size": block_count * block_size,
-            "PartitionTypeGuid": "",
-            "PartitionTypeName": part_type or "Apple 分区",
-            "PartitionName": name,
-            "DriveLetter": "",
-            "Type": "APM",
-            "IsHidden": False,
-            "IsSystem": False,
-            "IsBoot": False,
-            "NoDefaultDriveLetter": False,
-            "IsReadOnly": False,
-            "IsOffline": False,
-            "_geometry_source": "Apple Partition Map",
-        })
-    return partitions, "Apple Partition Map（APM）"
+    return parsed["partitions"], parsed["style"]
 
 
-def _detect_partition_table(raw_disk, disk_row: dict[str, Any]) -> tuple[str, list[dict[str, Any]], str]:
+def _parse_apm(
+    raw_disk,
+    first_sector: bytes,
+    disk_size_bytes: int | None = None,
+) -> tuple[list[dict[str, Any]], str] | None:
+    """Compatibility wrapper around the strict APM parser."""
+    from .partition.tables.apm import parse_apm
+
+    if disk_size_bytes is None:
+        disk_size_bytes = getattr(raw_disk, "size_bytes", None)
+        if disk_size_bytes is None and hasattr(raw_disk, "data"):
+            disk_size_bytes = len(raw_disk.data)
+    if not disk_size_bytes:
+        return None
+    parsed = parse_apm(raw_disk, int(disk_size_bytes))
+    if parsed is None:
+        return None
+    return parsed["partitions"], parsed["style"]
+
+
+def _detect_partition_table(
+    raw_disk, disk_row: dict[str, Any]
+) -> tuple[str, list[dict[str, Any]], str, dict[str, Any]]:
     sector_size = _as_int(disk_row.get("LogicalSectorSize"), 512)
     if not (512 <= sector_size <= 65536):
         sector_size = 512
+    disk_size_bytes = _as_int(disk_row.get("Size"))
     first = raw_disk.read(0, max(4096, sector_size))
     if not first:
-        return str(disk_row.get("PartitionStyle") or "未知"), [], raw_disk.error or "无法读取原始磁盘扇区"
+        return (
+            str(disk_row.get("PartitionStyle") or "未知"),
+            [],
+            raw_disk.error or "无法读取原始磁盘扇区",
+            {"geometry_verified": False, "warnings": ["raw disk read failed"]},
+        )
 
-    gpt = _parse_gpt(raw_disk, sector_size)
+    from .partition.tables.gpt import parse_gpt
+
+    gpt = parse_gpt(raw_disk, sector_size, disk_size_bytes, _guid_name)
     if gpt is not None:
-        return gpt[1], gpt[0], "原始磁盘 GPT 表头与分区项"
-    apm = _parse_apm(raw_disk, first)
-    if apm is not None:
-        return apm[1], apm[0], "Apple Partition Map 原始扇区"
-    mbr = _parse_mbr(raw_disk, sector_size, first)
-    if mbr is not None:
-        return mbr[1], mbr[0], "MBR 原始分区表"
+        return (
+            gpt["style"],
+            gpt["partitions"],
+            "GPT 主/备份表、Header CRC32 和分区项数组 CRC32",
+            gpt["metadata"],
+        )
 
-    # Identify common legacy labels without pretending to parse their partition geometry.
-    for probe in (first[0x1C0:0x1C4], first[0x40:0x44], first[0x80:0x84]):
-        if probe in {b"\x57\x45\x56\x82", b"\x82\x56\x45\x57"}:
-            return "BSD Disklabel（已识别，分区解析待实现）", [], "BSD disklabel 签名"
-    if len(first) >= 510 and first[508:510] in {b"\xDA\xBE", b"\xBE\xDA"}:
-        return "Solaris VTOC（已识别，分区解析待实现）", [], "Solaris VTOC 签名"
+    from .partition.tables.apm import parse_apm
+
+    apm = parse_apm(raw_disk, disk_size_bytes)
+    if apm is not None:
+        return (
+            apm["style"],
+            apm["partitions"],
+            "APM Driver Descriptor Record 与分区映射表",
+            apm["metadata"],
+        )
+
+    from .partition.tables.bsd import parse_bsd_disklabel
+
+    bsd = parse_bsd_disklabel(
+        raw_disk,
+        disk_size_bytes,
+        sector_size,
+    )
+    if bsd is not None:
+        return (
+            bsd["style"],
+            bsd["partitions"],
+            "BSD Disklabel 双重魔数、XOR 校验与分区项边界",
+            bsd["metadata"],
+        )
+
+    from .partition.tables.solaris_vtoc import parse_solaris_vtoc
+
+    solaris = parse_solaris_vtoc(raw_disk, disk_size_bytes, sector_size)
+    if solaris is not None:
+        return (
+            solaris["style"],
+            solaris["partitions"],
+            "Solaris VTOC8/VTOC16 标签魔数、整标签 XOR 校验与分区边界",
+            solaris["metadata"],
+        )
+
+    from .partition.tables.mbr import parse_mbr
+
+    mbr = parse_mbr(raw_disk, sector_size, disk_size_bytes, MBR_TYPE_NAMES)
+    if mbr is not None:
+        from .partition.tables.bsd import parse_bsd_disklabel
+        from .partition.tables.solaris_vtoc import parse_solaris_vtoc
+
+        nested_tables: list[dict[str, Any]] = []
+        nested_children: list[dict[str, Any]] = []
+        nested_warnings: list[str] = []
+
+        for parent in list(mbr["partitions"]):
+            try:
+                mbr_type = int(str(parent.get("MbrType") or ""), 16)
+            except ValueError:
+                continue
+            parent_start = _as_int(parent.get("Offset"), -1)
+            parent_size = _as_int(parent.get("Size"))
+            parent_number = _as_int(parent.get("PartitionNumber"))
+            if parent_start < 0 or parent_size <= 0:
+                continue
+
+            parsed_nested = None
+            if mbr_type in {0xA5, 0xA6, 0xA9}:
+                # The BSD disklabel normally resides in block 1 of the MBR
+                # slice. A few older labels may be offset within block 0.
+                candidate_offsets = [
+                    parent_start + sector_size,
+                    parent_start + 64,
+                    parent_start + 128,
+                    parent_start + 0x1C0,
+                    parent_start + sector_size + 64,
+                ]
+                parsed_nested = parse_bsd_disklabel(
+                    raw_disk,
+                    disk_size_bytes,
+                    sector_size,
+                    label_offsets=candidate_offsets,
+                    parent_start_bytes=parent_start,
+                    parent_size_bytes=parent_size,
+                    offset_mode="freebsd_auto" if mbr_type == 0xA5 else "absolute",
+                    parent_partition_number=parent_number,
+                )
+            elif mbr_type in {0x82, 0xBF}:
+                # MBR type 0x82 is shared by Solaris/x86 and Linux swap.
+                # Only a bounded VTOC magic + checksum candidate enables
+                # nested parsing; the MBR type alone is not sufficient.
+                parsed_nested = parse_solaris_vtoc(
+                    raw_disk,
+                    disk_size_bytes,
+                    sector_size,
+                    parent_start_bytes=parent_start,
+                    parent_size_bytes=parent_size,
+                    parent_partition_number=parent_number,
+                )
+
+            if parsed_nested is None:
+                continue
+
+            nested_metadata = parsed_nested["metadata"]
+            nested_variant = (
+                nested_metadata.get("variant")
+                or ("BSD Disklabel" if mbr_type in {0xA5, 0xA6, 0xA9} else "Solaris VTOC")
+            )
+            verified_nested = nested_metadata.get("geometry_verified") is True
+
+            # Nested disklabels occupy real sectors inside their parent MBR
+            # slice; propagate those extents to the top-level layout so later
+            # free-space planning cannot treat label/boot sectors as free.
+            top_metadata_extents = mbr["metadata"].setdefault("metadata_extents", [])
+            for extent in nested_metadata.get("metadata_extents") or []:
+                candidate_extent = {
+                    "start_bytes": _as_int(extent.get("start_bytes")),
+                    "size_bytes": _as_int(extent.get("size_bytes")),
+                }
+                if candidate_extent not in top_metadata_extents:
+                    top_metadata_extents.append(candidate_extent)
+            top_metadata_extents.sort(key=lambda item: item["start_bytes"])
+            nested_parts = parsed_nested.get("partitions") or []
+            parent["NestedPartitionTable"] = parsed_nested["style"]
+            parent["IsContainer"] = bool(nested_parts)
+            if nested_parts:
+                parent["PartitionTypeName"] = (
+                    f"{parent.get('PartitionTypeName') or 'MBR 分区'}（{nested_variant} 容器）"
+                )
+            table_record = {
+                "parent_partition_number": parent_number,
+                "parent_start_bytes": parent_start,
+                "parent_size_bytes": parent_size,
+                "style": parsed_nested["style"],
+                "geometry_verified": verified_nested,
+                "partition_count": len(nested_parts),
+                "warnings": list(nested_metadata.get("warnings") or []),
+                "metadata": nested_metadata,
+            }
+            nested_tables.append(table_record)
+
+            for child in nested_parts:
+                child["PartitionTableStyle"] = f"{parsed_nested['style']}（嵌套）"
+                child["IsNestedPartition"] = True
+                child["ParentPartitionNumber"] = parent_number
+                child["ParentPartitionType"] = parent.get("MbrType")
+                if not verified_nested:
+                    child["IsUnverifiedCandidate"] = True
+                nested_children.append(child)
+
+            if not verified_nested:
+                for warning in nested_metadata.get("warnings") or ["nested partition metadata is unverified"]:
+                    nested_warnings.append(
+                        f"MBR 分区 {parent_number} 内嵌 {nested_variant}：{warning}"
+                    )
+
+        if nested_children:
+            mbr["partitions"].extend(nested_children)
+            mbr["partitions"].sort(
+                key=lambda item: (
+                    _as_int(item.get("Offset")),
+                    1 if item.get("IsNestedPartition") else 0,
+                    _as_int(item.get("PartitionNumber")),
+                )
+            )
+
+        if nested_tables:
+            mbr["metadata"]["nested_partition_tables"] = nested_tables
+            mbr["metadata"]["nested_partition_count"] = sum(
+                item["partition_count"] for item in nested_tables
+            )
+        if nested_warnings:
+            mbr["metadata"]["geometry_verified"] = False
+            mbr["metadata"]["warnings"].extend(nested_warnings)
+            mbr["style"] = "MBR（结构异常）"
+
+        return (
+            mbr["style"],
+            mbr["partitions"],
+            "MBR 主分区表、EBR 逻辑分区链及可识别的内嵌 BSD/Solaris 分区表",
+            mbr["metadata"],
+        )
 
     windows_style = str(disk_row.get("PartitionStyle") or "RAW")
     if windows_style.upper() == "RAW":
-        return "RAW / 未识别", [], "Windows 与原始扇区均未识别常见分区表"
-    return windows_style, [], "Windows Storage API"
+        return (
+            "RAW / 未识别",
+            [],
+            "Windows 与原始扇区均未识别常见分区表",
+            {"geometry_verified": False, "warnings": []},
+        )
+    return (
+        windows_style,
+        [],
+        "Windows Storage API",
+        {"geometry_verified": False, "warnings": ["native parser unavailable"]},
+    )
 
 
 def _detect_filesystem(data: bytes, partition_type_name: str = "") -> tuple[str, str] | None:
-    if not data:
+    """Compatibility adapter to the common bounded filesystem probe."""
+    from .partition.filesystems import probe_filesystem_bytes
+
+    result = probe_filesystem_bytes(data, partition_type_name)
+    if not result:
         return None
-    if len(data) >= 11 and data[3:9] == b"FVE-FS":
-        return "BitLocker 加密卷", "分区引导扇区签名"
-    if len(data) >= 11 and data[3:11] == b"NTFS    ":
-        return "NTFS", "分区引导扇区签名"
-    if len(data) >= 11 and data[3:11] == b"EXFAT   ":
-        return "exFAT", "分区引导扇区签名"
-    if len(data) >= 90 and data[82:90] == b"FAT32   ":
-        return "FAT32", "FAT 引导扇区签名"
-    if len(data) >= 62 and data[54:62] == b"FAT16   ":
-        return "FAT16", "FAT 引导扇区签名"
-    if len(data) >= 62 and data[54:62] == b"FAT12   ":
-        return "FAT12", "FAT 引导扇区签名"
-    if len(data) >= 7 and data[3:7] == b"ReFS":
-        return "ReFS（签名候选）", "分区引导扇区签名"
-    if data[:6] == b"LUKS\xBA\xBE":
-        return "LUKS 加密容器", "LUKS 魔数"
-    if len(data) >= 1024 + 58 and struct.unpack_from("<H", data, 1024 + 56)[0] == 0xEF53:
-        rev = struct.unpack_from("<I", data, 1024 + 76)[0]
-        compat = struct.unpack_from("<I", data, 1024 + 92)[0]
-        incompat = struct.unpack_from("<I", data, 1024 + 96)[0]
-        if rev == 0:
-            fs = "ext2"
-        elif incompat & 0x40:
-            fs = "ext4"
-        elif compat & 0x04:
-            fs = "ext3"
-        else:
-            fs = "ext 系列（版本待确认）"
-        return fs, "ext 超级块魔数"
-    if data[:4] == b"XFSB":
-        return "XFS", "XFS 超级块魔数"
-    if len(data) > 0x10048 and data[0x10040:0x10048] == b"_BHRfS_M":
-        return "Btrfs", "Btrfs 超级块魔数"
-    if len(data) >= 36 and data[32:36] == b"NXSB":
-        return "Apple APFS", "APFS 容器超级块魔数"
-    if len(data) >= 1026 and data[1024:1026] == b"H+":
-        return "Apple HFS+", "HFS+ 卷头签名"
-    if len(data) >= 1026 and data[1024:1026] == b"HX":
-        return "Apple HFSX", "HFSX 卷头签名"
-    if len(data) >= 16 * 2048 + 6 and data[16 * 2048 + 1:16 * 2048 + 6] == b"CD001":
-        return "ISO 9660", "光盘卷描述符签名"
-    if len(data) >= 32768 + 6 and data[32768 + 1:32768 + 6] in {b"BEA01", b"NSR02", b"NSR03"}:
-        return "UDF", "UDF 卷识别序列"
-    if len(data) >= 520 and data[512:520] == b"LABELONE":
-        return "Linux LVM PV", "LVM2 标签签名"
-    for page_size in (4096, 8192, 16384, 32768, 65536):
-        signature_at = page_size - 10
-        if len(data) >= signature_at + 10 and data[signature_at:signature_at + 10] in {b"SWAPSPACE2", b"SWAP-SPACE"}:
-            return "Linux Swap", "Swap 分区尾部签名"
-    type_text = partition_type_name.casefold()
-    if "swap" in type_text:
-        return "Linux Swap（按分区类型推断）", "GPT/MBR 分区类型"
-    if "lvm" in type_text:
-        return "Linux LVM（按分区类型推断）", "GPT/MBR 分区类型"
-    if "raid" in type_text:
-        return "RAID 成员分区（按分区类型推断）", "GPT/MBR 分区类型"
-    return None
+    evidence = (result.get("evidence") or ["文件系统探测"])[0]
+    return str(result["filesystem"]), str(evidence)
 
 
 class _RawDisk:
@@ -679,6 +734,36 @@ def _merge_windows_partition(raw_part: dict[str, Any], windows_parts: list[dict[
     return merged
 
 
+
+def _reconcile_partition_sources(
+    raw_parts: list[dict[str, Any]],
+    windows_parts: list[dict[str, Any]],
+    table_metadata: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Merge Windows volume metadata without silently trusting unmatched geometry."""
+    metadata = dict(table_metadata)
+    metadata["warnings"] = list(table_metadata.get("warnings", []))
+    if not raw_parts:
+        parts = [dict(item) for item in windows_parts]
+        unmatched = parts
+    else:
+        remaining_windows = [dict(item) for item in windows_parts]
+        parts = [
+            _merge_windows_partition(part, remaining_windows)
+            for part in raw_parts
+        ]
+        unmatched = remaining_windows
+        parts.extend(remaining_windows)
+
+    if unmatched:
+        metadata["geometry_verified"] = False
+        metadata["warnings"].append(
+            "Windows Storage API returned partition entries that could not be matched "
+            "to the raw partition-table parse; safe geometry verification is disabled"
+        )
+    return parts, metadata
+
+
 def get_disk_layout(
     serial: str,
     model: str = "",
@@ -740,13 +825,10 @@ def get_disk_layout(
 
     raw_disk = _RawDisk(number)
     try:
-        table_style, raw_parts, table_source = _detect_partition_table(raw_disk, selected)
-        if not raw_parts:
-            parts = [dict(part) for part in windows_parts]
-        else:
-            remaining_windows = [dict(part) for part in windows_parts]
-            parts = [_merge_windows_partition(part, remaining_windows) for part in raw_parts]
-            parts.extend(remaining_windows)
+        table_style, raw_parts, table_source, table_metadata = _detect_partition_table(raw_disk, selected)
+        parts, table_metadata = _reconcile_partition_sources(
+            raw_parts, windows_parts, table_metadata
+        )
 
         disk_size = _as_int(selected.get("Size"))
         for part in parts:
@@ -774,19 +856,29 @@ def get_disk_layout(
             )
             offset = _as_int(part.get("Offset"))
             size = _as_int(part.get("Size"))
-            detected = None
-            if size > 0:
-                probe = raw_disk.read(offset, min(size, 131072))
-                detected = _detect_filesystem(probe, partition_type_name)
-
             windows_fs = str(volume.get("FileSystem") or "").strip()
-            fs_name = windows_fs or (detected[0] if detected else "未识别 / 未挂载")
-            fs_source = "Windows Get-Volume" if windows_fs else (detected[1] if detected else "未检测到已知签名")
-            if not windows_fs and not detected and partition_type_name:
-                inferred = _filesystem_from_partition_type(partition_type_name)
-                if inferred:
-                    fs_name = inferred
-                    fs_source = "GPT/MBR 分区类型推断"
+            from .partition.filesystems import probe_partition_filesystem
+
+            def read_partition_relative(relative_offset: int, length: int) -> bytes:
+                if relative_offset < 0 or length <= 0 or relative_offset + length > size:
+                    return b""
+                return raw_disk.read(offset + relative_offset, length)
+
+            filesystem_probe = probe_partition_filesystem(
+                read_partition_relative,
+                size,
+                partition_type_name,
+                windows_filesystem=windows_fs,
+                windows_mounted=bool(drive or access_paths),
+            )
+            fs_name = (
+                filesystem_probe.get("filesystem")
+                or _filesystem_from_partition_type(partition_type_name)
+                or "未识别 / 未挂载"
+            )
+            fs_source = str(
+                filesystem_probe.get("source_label") or "未检测到已知签名"
+            )
 
             part.update({
                 "DiskNumber": number,
@@ -797,6 +889,7 @@ def get_disk_layout(
                 "FileSystem": windows_fs,
                 "DetectedFileSystem": fs_name,
                 "FileSystemSource": fs_source,
+                "FilesystemProbe": filesystem_probe,
                 "FileSystemLabel": str(volume.get("FileSystemLabel") or part.get("PartitionName") or ""),
                 "SizeRemaining": int(remaining) if isinstance(remaining, (int, float)) else None,
                 "SizeUsed": used,
@@ -819,6 +912,12 @@ def get_disk_layout(
             "partition_style": str(selected.get("PartitionStyle") or ""),
             "partition_table_style": table_style,
             "partition_table_source": table_source,
+            "partition_table_metadata": table_metadata,
+            "geometry_verified": bool(table_metadata.get("geometry_verified")),
+            "usable_start_bytes": table_metadata.get("usable_start_bytes"),
+            "usable_end_bytes": table_metadata.get("usable_end_bytes"),
+            "metadata_extents": table_metadata.get("metadata_extents", []),
+            "partition_warnings": table_metadata.get("warnings", []),
             "disk_size": disk_size,
             "logical_sector_size": _as_int(selected.get("LogicalSectorSize"), 512),
             "physical_sector_size": _as_int(selected.get("PhysicalSectorSize"), 512),

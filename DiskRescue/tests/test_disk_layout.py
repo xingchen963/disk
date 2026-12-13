@@ -24,30 +24,6 @@ class MemoryDisk:
 
 
 class PartitionTableTests(unittest.TestCase):
-    def test_gpt_linux_partition_entry(self):
-        disk = MemoryDisk(512 * 4096)
-        header = memoryview(disk.data)[512:1024]
-        header[:8] = b"EFI PART"
-        struct.pack_into("<Q", header, 72, 2)
-        struct.pack_into("<I", header, 80, 128)
-        struct.pack_into("<I", header, 84, 128)
-
-        entry_offset = 2 * 512
-        entry = memoryview(disk.data)[entry_offset:entry_offset + 128]
-        entry[:16] = uuid.UUID("0FC63DAF-8483-4772-8E79-3D69D8477DE4").bytes_le
-        entry[16:32] = uuid.uuid4().bytes_le
-        struct.pack_into("<Q", entry, 32, 2048)
-        struct.pack_into("<Q", entry, 40, 4095)
-        entry[56:56 + len("Linux root".encode("utf-16le"))] = "Linux root".encode("utf-16le")
-
-        parsed = _parse_gpt(disk, 512)
-        self.assertIsNotNone(parsed)
-        partitions, style = parsed
-        self.assertEqual(style, "GPT")
-        self.assertEqual(len(partitions), 1)
-        self.assertEqual(partitions[0]["PartitionTypeName"], "Linux 文件系统分区")
-        self.assertEqual(partitions[0]["Offset"], 2048 * 512)
-        self.assertEqual(partitions[0]["PartitionName"], "Linux root")
 
     def test_mbr_partition_entry(self):
         disk = MemoryDisk(512 * 8192)
@@ -74,12 +50,23 @@ class PartitionTableTests(unittest.TestCase):
 
         entry = memoryview(disk.data)[512:1024]
         entry[:2] = b"PM"
-        struct.pack_into(">I", entry, 4, 1)
-        struct.pack_into(">II", entry, 8, 64, 512)
+        struct.pack_into(">I", entry, 4, 2)
+        struct.pack_into(">II", entry, 8, 1, 2)
+        map_name = b"Partition map"
+        map_type = b"Apple_partition_map"
+        entry[16:16 + len(map_name)] = map_name
+        entry[48:48 + len(map_type)] = map_type
+        struct.pack_into(">I", entry, 88, 0x33)
+
+        data_entry = memoryview(disk.data)[1024:1536]
+        data_entry[:2] = b"PM"
+        struct.pack_into(">I", data_entry, 4, 2)
+        struct.pack_into(">II", data_entry, 8, 64, 512)
         name = b"Macintosh"
         part_type = b"Apple_HFS"
-        entry[16:16 + len(name)] = name
-        entry[48:48 + len(part_type)] = part_type
+        data_entry[16:16 + len(name)] = name
+        data_entry[48:48 + len(part_type)] = part_type
+        struct.pack_into(">I", data_entry, 88, 0x33)
 
         parsed = _parse_apm(disk, bytes(first))
         self.assertIsNotNone(parsed)

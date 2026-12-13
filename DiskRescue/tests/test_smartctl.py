@@ -43,12 +43,14 @@ class SmartctlImportAndSummaryTests(unittest.TestCase):
             "UniqueId": "USB-NEW-3-UID",
             "Size": 2_000_000,
             "BusType": "USB",
+            "LogicalSectorSize": 512,
+            "PhysicalSectorSize": 4096,
             "IsBoot": False,
             "IsSystem": False,
         }
         payload = {
             "model_name": "New USB SSD",
-            "serial_number": "USB-NEW-3",
+            "serial_number": "SMART-NEW-3",
             "user_capacity": {"bytes": 2_000_000},
         }
         with patch("diskrescue.smartctl.smartctl_path", return_value="smartctl.exe"), \
@@ -59,6 +61,11 @@ class SmartctlImportAndSummaryTests(unittest.TestCase):
         self.assertEqual(device.windows_disk_number, 3)
         self.assertTrue(device.smart_supported)
         self.assertEqual(device.cached_payload, payload)
+        self.assertEqual(device.windows_serial, "USB-NEW-3")
+        self.assertEqual(device.smart_serial, "SMART-NEW-3")
+        self.assertEqual(device.serial, "SMART-NEW-3")
+        self.assertEqual(device.logical_sector_size, 512)
+        self.assertEqual(device.physical_sector_size, 4096)
         self.assertEqual(device_identity_key(device), windows_disk_identity(row))
 
     def test_required_public_functions_are_importable(self):

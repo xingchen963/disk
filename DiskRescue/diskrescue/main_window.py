@@ -2,15 +2,21 @@ import json
 from PySide6.QtCore import Qt, QRect, QThread, Signal, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen, QBrush, QFont
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
-    QPushButton, QProgressBar, QSplitter, QTableWidget, QTableWidgetItem,
-    QTabWidget, QTextEdit, QVBoxLayout, QWidget, QGridLayout,
+    QApplication, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QMainWindow, QMenu, QPushButton, QProgressBar, QSplitter, QTableWidget,
+    QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget, QGridLayout,
 )
 
 from .smartctl import Device, discover_devices, read_smart, summarize
 from .disk_layout import get_disk_layout
+from .partition.status import format_partition_validation
 from .hfsplus import inspect_hfsplus_partition, is_hfsplus_partition_candidate
-from .partition_geometry import calculate_partition_segment_widths
+from .partition_geometry import (
+    calculate_partition_display_segments,
+    calculate_partition_segment_positions,
+    identify_disk_extent,
+    pixel_to_disk_offset,
+)
 
 
 def human_bytes(value):
@@ -113,13 +119,17 @@ class DeviceReadWorker(QThread):
 
 
 class PartitionMap(QWidget):
-    """Large disk map with partition letters/roles and used/free proportions."""
+    """Disk map with selectable partitions and verified unallocated extents."""
+    segment_selected = Signal(object)
+    new_partition_requested = Signal(object)
     USED_COLOR = "#F28C28"       # Orange: occupied space
     FREE_COLOR = "#F3E9D5"       # Warm ivory: free space inside a partition
     UNALLOCATED_COLOR = "#626B76"  # Gray: disk space outside all partitions
     UNKNOWN_COLOR = "#B8BEC7"    # Light gray: usage could not be determined
     LABEL_COLOR = "#20252B"
     PARTITION_SEPARATOR_COLOR = "#000000"
+    PARTITION_SEPARATOR_WIDTH = 4
+    SPECIAL_PARTITION_MIN_WIDTH = 88
     EFI_GUID = "C12A7328F81F11D2BA4B00A0C93EC93B"
     MSR_GUID = "E3C9E3160B5C4DB8817DF92DF00215AE"
     BASIC_GUID = "EBD0A0A2B9E5443387C068B6B72699C7"
@@ -129,13 +139,260 @@ class PartitionMap(QWidget):
         super().__init__()
         self.parts = []
         self.total = 0
+        self.partition_indices = []
+        self.free_extents = []
+        self.geometry_verified = False
+        self.selected_segment = None
+        self.setMouseTracking(True)
         self.setFixedHeight(60)
         self.setSizePolicy(self.sizePolicy().horizontalPolicy(), self.sizePolicy().verticalPolicy())
 
-    def set_data(self, parts, total):
+    def set_data(
+        self,
+        parts,
+        total,
+        free_extents=None,
+        geometry_verified=False,
+        partition_indices=None,
+    ):
         self.parts = parts or []
         self.total = max(int(total or 0), 0)
+        self.partition_indices = (
+            list(partition_indices)
+            if partition_indices is not None
+            else list(range(len(self.parts)))
+        )
+        self.geometry_verified = bool(geometry_verified and free_extents is not None)
+        self.free_extents = []
+        if self.geometry_verified:
+            for extent in free_extents or []:
+                if isinstance(extent, dict):
+                    start = extent.get("start_bytes", extent.get("Offset"))
+                    size = extent.get("size_bytes", extent.get("Size"))
+                elif isinstance(extent, (tuple, list)) and len(extent) >= 3:
+                    start, _end, size = extent[0], extent[1], extent[2]
+                elif isinstance(extent, (tuple, list)) and len(extent) >= 2:
+                    start, size = extent[0], extent[1]
+                else:
+                    start = getattr(extent, "start_bytes", None)
+                    size = getattr(extent, "size_bytes", None)
+                try:
+                    start, size = int(start), int(size)
+                except (TypeError, ValueError):
+                    continue
+                if start >= 0 and size > 0 and start + size <= self.total:
+                    self.free_extents.append({"start_bytes": start, "size_bytes": size})
+        self.selected_segment = None
         self.update()
+
+    def set_selected_segment(self, segment):
+        self.selected_segment = dict(segment) if isinstance(segment, dict) else None
+        self.update()
+
+    def _bar_rect(self):
+        return self.rect().adjusted(1, 2, -1, -2)
+
+    def _display_layout(self, bar_width):
+        minimum_widths = [
+            self.SPECIAL_PARTITION_MIN_WIDTH
+            if self.special_partition_label(part) else 0
+            for part in self.parts
+        ]
+        return calculate_partition_display_segments(
+            self.parts,
+            self.total,
+            bar_width,
+            minimum_widths=minimum_widths,
+            minimum_donor_pixels=64,
+        )
+
+    def _display_range_to_pixels(
+        self, display_layout, start_bytes, size_bytes, source_index=None
+    ):
+        """Convert a real byte extent to its display-only pixel interval."""
+        if self.total <= 0 or int(size_bytes or 0) <= 0:
+            return None
+        start = int(start_bytes or 0)
+        size = int(size_bytes)
+        end = start + size
+        bar_width = self._bar_rect().width()
+
+        if display_layout.get("mode") == "linear":
+            left = round(bar_width * start / self.total)
+            right = round(bar_width * min(end, self.total) / self.total)
+            return left, max(left + 1, right)
+
+        for segment in display_layout.get("segments", []):
+            seg_start = int(segment.get("start_bytes") or 0)
+            seg_size = int(segment.get("size_bytes") or 0)
+            seg_end = seg_start + seg_size
+            seg_left = int(segment.get("left") or 0)
+            seg_width = int(segment.get("width") or 0)
+            if segment.get("kind") == "partition":
+                local_index = int(segment.get("index", -1))
+                mapped_index = (
+                    self.partition_indices[local_index]
+                    if 0 <= local_index < len(self.partition_indices)
+                    else local_index
+                )
+                if source_index is not None and mapped_index == int(source_index):
+                    return seg_left, seg_left + seg_width
+                if start == seg_start and size == seg_size:
+                    return seg_left, seg_left + seg_width
+            elif (
+                segment.get("kind") == "gap"
+                and seg_width > 0
+                and seg_size > 0
+                and seg_start <= start
+                and end <= seg_end
+            ):
+                left = seg_left + round(
+                    seg_width * (start - seg_start) / seg_size
+                )
+                right = seg_left + round(
+                    seg_width * (end - seg_start) / seg_size
+                )
+                return left, max(left + 1, right)
+        return None
+
+    def _segment_at_position(self, position):
+        bar = self._bar_rect()
+        if not bar.contains(position):
+            return None
+        if self.total <= 0:
+            return None
+
+        display_layout = self._display_layout(bar.width())
+        relative_x = position.x() - bar.left()
+        if display_layout.get("mode") == "linear":
+            offset = pixel_to_disk_offset(
+                position.x(), bar.left(), bar.width(), self.total
+            )
+            if offset is None:
+                return None
+            return identify_disk_extent(
+                self.parts,
+                self.free_extents if self.geometry_verified else [],
+                offset,
+                self.partition_indices,
+            )
+
+        # Divider pixels are visual separators, not clickable disk extents.
+        boundaries = set()
+        for segment in display_layout.get("segments", []):
+            if segment.get("kind") != "partition":
+                continue
+            left = int(segment.get("left") or 0)
+            right = left + int(segment.get("width") or 0)
+            if 0 < left < bar.width():
+                boundaries.add(left)
+            if 0 < right < bar.width():
+                boundaries.add(right)
+        divider_radius = self.PARTITION_SEPARATOR_WIDTH // 2
+        if any(abs(relative_x - boundary) <= divider_radius for boundary in boundaries):
+            return None
+
+        for segment in display_layout.get("segments", []):
+            left = int(segment.get("left") or 0)
+            width = int(segment.get("width") or 0)
+            if width <= 0 or not (left <= relative_x < left + width):
+                continue
+            segment_start = int(segment.get("start_bytes") or 0)
+            segment_size = int(segment.get("size_bytes") or 0)
+            if segment.get("kind") == "partition":
+                local_index = int(segment.get("index", -1))
+                if not (0 <= local_index < len(self.parts)):
+                    return None
+                source_index = (
+                    self.partition_indices[local_index]
+                    if 0 <= local_index < len(self.partition_indices)
+                    else local_index
+                )
+                part = self.parts[local_index]
+                return {
+                    "kind": "partition",
+                    "index": source_index,
+                    "start_bytes": int(part.get("Offset") or 0),
+                    "size_bytes": int(part.get("Size") or 0),
+                    "offset_bytes": int(part.get("Offset") or 0),
+                }
+
+            if segment_size <= 0:
+                return None
+            within_segment = relative_x - left
+            offset = segment_start + min(
+                segment_size - 1,
+                (within_segment * segment_size) // max(width, 1),
+            )
+            return identify_disk_extent(
+                self.parts,
+                self.free_extents if self.geometry_verified else [],
+                offset,
+                self.partition_indices,
+            )
+        return None
+
+    def mousePressEvent(self, event):
+        if event.button() not in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+            super().mousePressEvent(event)
+            return
+        target = self._segment_at_position(event.position().toPoint())
+        if target is None:
+            super().mousePressEvent(event)
+            return
+        self.set_selected_segment(target)
+        if target.get("kind") in {"partition", "free_extent"}:
+            self.segment_selected.emit(dict(target))
+        if event.button() == Qt.MouseButton.RightButton:
+            self._show_segment_context_menu(target, event.globalPosition().toPoint())
+        event.accept()
+
+    def _show_segment_context_menu(self, target, global_position):
+        kind = target.get("kind")
+        if kind not in {"partition", "free_extent"}:
+            return
+        menu = QMenu(self)
+        if kind == "free_extent":
+            size = int(target.get("size_bytes") or 0)
+            if size >= int(0.001 * (1024 ** 3)):
+                create_action = menu.addAction("在此空间中新建分区方案")
+                create_action.triggered.connect(
+                    lambda checked=False, payload=dict(target):
+                        self.new_partition_requested.emit(payload)
+                )
+            else:
+                unavailable = menu.addAction("微小对齐间隙（不可新建分区）")
+                unavailable.setEnabled(False)
+            menu.addSeparator()
+            copy_action = menu.addAction("复制未分配空间参数")
+            copy_action.triggered.connect(
+                lambda checked=False, payload=dict(target):
+                    QApplication.clipboard().setText(
+                        f"起始偏移：{payload['start_bytes']} 字节；"
+                        f"容量：{payload['size_bytes']} 字节"
+                    )
+            )
+        else:
+            details_action = menu.addAction("查看分区属性")
+            details_action.triggered.connect(
+                lambda checked=False: self.segment_selected.emit(dict(target))
+            )
+            menu.addSeparator()
+            for label, reason in (
+                ("删除分区", "分区表写入事务尚未实现"),
+                ("格式化分区", "文件系统格式化后端尚未实现"),
+                ("扩容 / 调整分区大小", "文件系统移动、收缩和扩容后端尚未实现"),
+                ("复制分区", "分区克隆后端尚未实现"),
+            ):
+                action = menu.addAction(label)
+                action.setEnabled(False)
+                action.setToolTip(f"暂不可用：{reason}")
+        self._exec_context_menu(menu, global_position)
+
+    @staticmethod
+    def _exec_context_menu(menu, global_position):
+        """Execute a context menu; isolated so headless tests never open UI."""
+        menu.exec(global_position)
 
     @classmethod
     def partition_role(cls, part):
@@ -173,6 +430,37 @@ class PartitionMap(QWidget):
         return f"无盘符 · {role}"
 
     @classmethod
+    def special_partition_label(cls, part):
+        """Short label for small structural partitions that need visual emphasis."""
+        guid = "".join(
+            ch for ch in str(part.get("GptType") or "").upper() if ch.isalnum()
+        )
+        part_type = str(part.get("Type") or "").strip().casefold()
+        type_name = str(part.get("PartitionTypeName") or "")
+        detected = "".join(ch for ch in type_name.casefold() if ch.isalnum())
+        role = "".join(
+            ch for ch in cls.partition_role(part).casefold() if ch.isalnum()
+        )
+        if (
+            guid == cls.EFI_GUID
+            or part_type == "system"
+            or "efi" in detected
+            or "efi" in role
+        ):
+            return "EFI"
+        if (
+            guid == cls.MSR_GUID
+            or part_type == "reserved"
+            or "msr" in detected
+            or "msr" in role
+            or "microsoftreserved" in detected
+            or ("microsoft" in detected and "保留" in type_name)
+            or "msr保留" in role
+        ):
+            return "MSR"
+        return ""
+
+    @classmethod
     def usage_color_pair(cls, used, free):
         """Return the colors used for occupied and free portions of a partition."""
         known = (
@@ -208,12 +496,38 @@ class PartitionMap(QWidget):
             return left, occupied_width
         return left + occupied_width, free_width
 
+    @staticmethod
+    def unallocated_segments(partitions, disk_total_bytes):
+        """Return real gaps between verified partition extents, in byte offsets."""
+        total = max(0, int(disk_total_bytes or 0))
+        if total <= 0:
+            return []
+        occupied = []
+        for part in partitions or []:
+            try:
+                start = max(0, int(part.get("Offset") or 0))
+                size = max(0, int(part.get("Size") or 0))
+            except (AttributeError, TypeError, ValueError):
+                continue
+            end = min(total, start + size)
+            start = min(start, total)
+            if end > start:
+                occupied.append((start, end))
+        occupied.sort()
+        gaps = []
+        cursor = 0
+        for start, end in occupied:
+            if start > cursor:
+                gaps.append((cursor, start, start - cursor))
+            cursor = max(cursor, end)
+        if cursor < total:
+            gaps.append((cursor, total, total - cursor))
+        return gaps
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # Keep the partition visualization compact: no capacity captions,
-        # legend or explanatory copy around the bar.
         bar = self.rect().adjusted(1, 2, -1, -2)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(self.UNALLOCATED_COLOR))
@@ -225,26 +539,33 @@ class PartitionMap(QWidget):
             painter.drawRect(bar)
             return
 
-        x = bar.left()
-        segment_widths = calculate_partition_segment_widths(
-            self.parts,
-            self.total,
-            bar.width(),
-            min_visible_pixels=30,
-        )
-        for index, (part, seg_w) in enumerate(zip(self.parts, segment_widths)):
+        display_layout = self._display_layout(bar.width())
+        display_segments = display_layout.get("segments", [])
+        rendered_parts = []
+
+        # Paint partition bodies first. Gaps retain the disk's unallocated gray.
+        for segment in display_segments:
+            if segment.get("kind") != "partition":
+                continue
+            local_index = int(segment.get("index", -1))
+            if not (0 <= local_index < len(self.parts)):
+                continue
+            part = self.parts[local_index]
+            offset_pixels = int(segment.get("left") or 0)
+            seg_w = int(segment.get("width") or 0)
             if seg_w <= 0:
                 continue
+            x = bar.left() + offset_pixels
 
             used = part.get("SizeUsed")
             free = part.get("SizeRemaining")
             occupied_color, free_color = self.usage_color_pair(used, free)
             known = occupied_color == self.USED_COLOR
+            used_w = 0
             if known:
                 used_w = min(max(round(seg_w * used / (used + free)), 0), seg_w)
                 painter.fillRect(
-                    x, bar.top(), used_w, bar.height(),
-                    QColor(occupied_color)
+                    x, bar.top(), used_w, bar.height(), QColor(occupied_color)
                 )
                 painter.fillRect(
                     x + used_w, bar.top(), seg_w - used_w, bar.height(),
@@ -254,13 +575,66 @@ class PartitionMap(QWidget):
                 painter.fillRect(
                     x, bar.top(), seg_w, bar.height(), QColor(self.UNKNOWN_COLOR)
                 )
+            rendered_parts.append((segment, part, x, seg_w, known, used_w))
 
-            if index > 0:
-                # A divider belongs only between two physical partitions.
-                # Occupied/free color transitions inside one partition stay seamless.
-                painter.setPen(QPen(QColor(self.PARTITION_SEPARATOR_COLOR), 2))
-                painter.drawLine(x, bar.top(), x, bar.bottom())
+        # Thick black blocks make physical partition boundaries unmistakable.
+        separator_width = self.PARTITION_SEPARATOR_WIDTH
+        for segment in display_segments:
+            if segment.get("kind") != "partition":
+                continue
+            left = int(segment.get("left") or 0)
+            right = left + int(segment.get("width") or 0)
+            for boundary in (left, right):
+                if 0 < boundary < bar.width():
+                    separator_left = bar.left() + boundary - separator_width // 2
+                    separator_left = max(bar.left(), min(
+                        separator_left, bar.right() - separator_width + 1
+                    ))
+                    painter.fillRect(
+                        separator_left,
+                        bar.top(),
+                        min(separator_width, bar.width()),
+                        bar.height(),
+                        QColor(self.PARTITION_SEPARATOR_COLOR),
+                    )
+
+        # Add labels after the dividers so labels cannot erase the separators.
+        for segment, part, x, seg_w, known, used_w in rendered_parts:
+            special_label = self.special_partition_label(part)
+            if special_label:
+                label_font = QFont(painter.font())
+                label_font.setPointSize(9)
+                label_font.setBold(True)
+                painter.setFont(label_font)
+                painter.setPen(QColor(self.LABEL_COLOR))
+                name_rect = QRect(
+                    x + 2, bar.top() + 1, max(seg_w - 4, 1),
+                    max(20, bar.height() // 2 - 1),
+                )
+                painter.drawText(
+                    name_rect,
+                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+                    special_label,
+                )
+                capacity_font = QFont(label_font)
+                capacity_font.setPointSize(8)
+                painter.setFont(capacity_font)
+                capacity_text = partition_capacity_text(part)
+                capacity_rect = QRect(
+                    x + 2,
+                    bar.top() + bar.height() // 2,
+                    max(seg_w - 4, 1),
+                    max(bar.height() // 2 - 2, 1),
+                )
+                capacity_width = painter.fontMetrics().horizontalAdvance(capacity_text)
+                if capacity_rect.width() >= capacity_width + 4:
+                    painter.drawText(
+                        capacity_rect,
+                        Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+                        capacity_text,
+                    )
                 painter.setPen(Qt.PenStyle.NoPen)
+                continue
 
             drive = str(part.get("DriveLetter") or "").strip().upper()
             label_used_width = used_w if known else None
@@ -276,7 +650,6 @@ class PartitionMap(QWidget):
                 )
                 painter.setPen(QColor(self.LABEL_COLOR))
 
-                # Use one shared font for both the drive letter and capacity.
                 label_font = self.partition_label_font(painter.font())
                 painter.setFont(label_font)
                 drive_rect = QRect(
@@ -309,9 +682,61 @@ class PartitionMap(QWidget):
                     )
                 painter.setPen(Qt.PenStyle.NoPen)
 
-            x += seg_w
-            if x > bar.right():
-                break
+        # Only parser/model-verified free extents receive a capacity label.
+        label_font = QFont(painter.font())
+        label_font.setPointSize(10)
+        label_font.setBold(True)
+        painter.setFont(label_font)
+        painter.setPen(QColor("#F4F6F8"))
+        for extent in self.free_extents:
+            start = extent["start_bytes"]
+            size = extent["size_bytes"]
+            display_range = self._display_range_to_pixels(
+                display_layout, start, size
+            )
+            if display_range is None:
+                continue
+            left, right = display_range
+            segment_width = max(0, right - left)
+            if size < int(0.001 * (1024 ** 3)) or segment_width < 120:
+                continue
+            label_rect = QRect(
+                bar.left() + left + 3,
+                bar.top() + 2,
+                max(1, segment_width - 6),
+                max(1, bar.height() - 4),
+            )
+            painter.drawText(
+                label_rect,
+                Qt.AlignmentFlag.AlignCenter,
+                f"未分配空间\n{human_bytes(size)}",
+            )
+
+        selected = self.selected_segment
+        if selected and selected.get("kind") in {"partition", "free_extent"}:
+            selected_index = (
+                selected.get("index")
+                if selected.get("kind") == "partition"
+                else None
+            )
+            selected_range = self._display_range_to_pixels(
+                display_layout,
+                selected.get("start_bytes") or 0,
+                selected.get("size_bytes") or 0,
+                source_index=selected_index,
+            )
+            if selected_range is not None:
+                selected_left, selected_right = selected_range
+                painter.setPen(QPen(QColor("#53B7FF"), 2))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(
+                    QRect(
+                        bar.left() + selected_left,
+                        bar.top(),
+                        max(1, selected_right - selected_left),
+                        bar.height() - 1,
+                    )
+                )
 
         painter.setPen(QPen(QColor("#a9b7c7"), 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -756,8 +1181,10 @@ class MainWindow(QMainWindow):
             if (part.get("DetectedFileSystem") or "").strip()
             and "未识别" not in str(part.get("DetectedFileSystem"))
         )
+        validation_text = format_partition_validation(layout)
+        warning_text = f"\n{validation_text}"
         raw_warning = str(layout.get("raw_read_warning") or "").strip()
-        warning_text = (
+        warning_text += (
             f"\n原始扇区提示：{raw_warning}；部分隐藏分区的文件系统可能只能按分区类型推断。"
             if raw_warning else ""
         )
